@@ -18,7 +18,9 @@ internal interface NodusEngineTransport {
     suspend fun send(configuration: NodusConfiguration, operation: NodusOutbox): NodusHttpResult
 }
 
-internal class NodusHttpEngineTransport : NodusEngineTransport {
+internal class NodusHttpEngineTransport(
+    private val client: (NodusConfiguration) -> okhttp3.OkHttpClient = { NodusTransport(it).client }
+) : NodusEngineTransport {
     override suspend fun get(configuration: NodusConfiguration, path: String, query: Map<String, String>): NodusHttpResult = execute(configuration, path, query, null)
     override suspend fun send(configuration: NodusConfiguration, operation: NodusOutbox): NodusHttpResult {
         require(operation.contentType == "application/json" && operation.apiVersion == "v2")
@@ -34,7 +36,7 @@ internal class NodusHttpEngineTransport : NodusEngineTransport {
             if (operation != null) method(operation.method, requireNotNull(operation.body).toRequestBody("application/json".toMediaType()))
         }.build()
         // A credential-bound client per call cannot accidentally reuse a rotated bearer.
-        NodusTransport(configuration).client.newCall(request).execute().use { response ->
+        client(configuration).newCall(request).execute().use { response ->
             val body = response.body
             val bytes = java.io.ByteArrayOutputStream().use { output ->
                 body?.byteStream()?.use { input ->

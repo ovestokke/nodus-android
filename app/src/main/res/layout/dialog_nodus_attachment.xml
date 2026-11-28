@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingHorizontal="24dp" android:paddingTop="16dp">
+    <com.google.android.material.textfield.TextInputLayout
+        android:id="@+id/filename_layout" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:hint="@string/nodus_attachment_filename">
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/filename" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="textMultiLine" android:maxLines="3" android:saveEnabled="false"/>
+    </com.google.android.material.textfield.TextInputLayout>
+    <com.google.android.material.textfield.TextInputLayout
+        android:id="@+id/description_layout" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="8dp" android:hint="@string/attachments_hint_description">
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/description" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="textMultiLine|textCapSentences" android:maxLines="5" android:saveEnabled="false"/>
+    </com.google.android.material.textfield.TextInputLayout>
+    <ListView android:id="@+id/order_list" android:layout_width="match_parent" android:layout_height="240dp"
+        android:visibility="gone" android:saveEnabled="false"/>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="16dp" android:textAppearance="?android:attr/textAppearanceSmall" android:textIsSelectable="true"/>
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/start_new" style="@style/Widget.MaterialComponents.Button.TextButton"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="@string/nodus_attachment_start_new" android:visibility="gone"/>
+</LinearLayout>

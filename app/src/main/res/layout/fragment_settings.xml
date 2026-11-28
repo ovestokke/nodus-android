@@ -43,21 +43,29 @@
                     android:id="@+id/setting_theme_mode"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:text="@string/preferences_theme_mode"
+                    app:text="@string/nodus_appearance"
                     app:iconSrc="@drawable/ic_dark_mode"/>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="16dp"
+                    android:paddingBottom="16dp"
+                    android:text="@string/nodus_appearance_help"
+                    android:textAppearance="@style/TextAppearance.MaterialComponents.Body2"/>
 
                 <org.qosp.notes.ui.utils.views.PreferenceView
                     android:id="@+id/setting_dark_theme_mode"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:text="@string/preferences_dark_theme_mode"
+                    app:text="@string/nodus_settings_dark_background"
                     app:iconSrc="@drawable/ic_dark_mode_variant"/>
 
                 <org.qosp.notes.ui.utils.views.PreferenceView
                     android:id="@+id/setting_color_scheme"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:text="@string/preferences_color_scheme"
+                    app:text="@string/nodus_settings_accent"
                     app:iconSrc="@drawable/ic_color"/>
 
                 <View
@@ -78,7 +86,7 @@
                     android:layout_height="wrap_content"/>
 
             <TextView
-                android:text="@string/preferences_header_view_notebook"
+                android:text="@string/nodus_settings_board"
                 android:fontFamily="@font/inter_font_family"
                 android:textColor="?attr/colorSecondary"
                 android:padding="16dp"
@@ -101,7 +109,7 @@
 
             <!-- Note content -->
             <TextView
-                android:text="@string/preferences_header_view_note_content"
+                android:text="@string/nodus_settings_editor"
                 android:fontFamily="@font/inter_font_family"
                 android:textColor="?attr/colorSecondary"
                 android:padding="16dp"
@@ -112,28 +120,28 @@
                 android:id="@+id/setting_font_size"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                app:text="@string/preferences_font_size"
+                app:text="@string/nodus_settings_text_size"
                 app:iconSrc="@drawable/ic_search"/>
 
             <org.qosp.notes.ui.utils.views.PreferenceView
                 android:id="@+id/setting_show_fab"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                app:text="@string/preferences_show_fab_change_mode"
+                app:text="@string/nodus_settings_preview_control"
                 app:iconSrc="@drawable/ic_pencil"/>
 
             <org.qosp.notes.ui.utils.views.PreferenceView
                 android:id="@+id/setting_default_editor_mode"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                app:text="@string/preferences_default_editor_mode"
+                app:text="@string/nodus_settings_open_notes"
                 app:iconSrc="@drawable/ic_pencil"/>
 
             <org.qosp.notes.ui.utils.views.PreferenceView
                     android:id="@+id/setting_show_date"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:text="@string/preferences_show_date"
+                    app:text="@string/nodus_settings_note_dates"
                     app:iconSrc="@drawable/ic_date_time"/>
 
                 <org.qosp.notes.ui.utils.views.PreferenceView
@@ -152,7 +160,7 @@
 
             <!-- Tags -->
             <TextView
-                android:text="@string/preferences_header_view_tags"
+                android:text="@string/nodus_nav_labels"
                 android:fontFamily="@font/inter_font_family"
                 android:textColor="?attr/colorSecondary"
                 android:padding="16dp"

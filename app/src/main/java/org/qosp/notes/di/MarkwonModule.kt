@@ -7,6 +7,8 @@ import android.text.util.Linkify.WEB_URLS
 import android.util.TypedValue
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.LinkResolverDef
+import io.noties.markwon.LinkResolver
+import org.qosp.notes.ui.editor.markdown.NoteMarkdownRenderer
 import io.noties.markwon.Markwon
 import io.noties.markwon.Markwon.builder
 import io.noties.markwon.MarkwonConfiguration
@@ -15,12 +17,12 @@ import io.noties.markwon.SpanFactory
 import io.noties.markwon.editor.MarkwonEditor
 import io.noties.markwon.editor.handler.EmphasisEditHandler
 import io.noties.markwon.editor.handler.StrongEmphasisEditHandler
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tasklist.TaskListPlugin
 import io.noties.markwon.linkify.LinkifyPlugin
 import io.noties.markwon.movement.MovementMethodPlugin
-import io.noties.markwon.simple.ext.SimpleExtPlugin
+import org.qosp.notes.ui.editor.markdown.LegacyDelimiterPlugin
+import org.qosp.notes.ui.editor.markdown.NativeFootnotesPlugin
 import me.saket.bettermovementmethod.BetterLinkMovementMethod.getInstance
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
@@ -40,32 +42,31 @@ object MarkwonModule {
 
     val markwonModule = module {
         factory<Markwon> { getMarkwon(context = androidContext(), preferenceRepository = get()) }
-        factory<MarkwonEditor> { getMarkWonEditor(markwon = get()) }
+        single { NoteMarkdownRenderer(androidContext(), get(), get()) }
+        // Editor offset mapping operates on raw source order, not a display footer/reordered bodies.
+        factory<MarkwonEditor> { getMarkWonEditor(getMarkwon(androidContext(),get(),footnotes = false)) }
     }
 
-    private fun getMarkwon(context: Context, preferenceRepository: PreferenceRepository): Markwon = builder(context)
+    internal fun getMarkwon(context: Context, preferenceRepository: PreferenceRepository,
+        images: CoilImagesPlugin = CoilImagesPlugin.create(context, preferenceRepository),
+        links: LinkResolver = LinkResolverDef(),
+        footnotes: Boolean = true
+    ): Markwon = builder(context)
         .usePlugin(LinkifyPlugin.create(EMAIL_ADDRESSES or WEB_URLS))
         .usePlugin(SoftBreakAddsNewLinePlugin.create())
         .usePlugin(MovementMethodPlugin.create(getInstance()))
-        .usePlugin(StrikethroughPlugin.create())
+        .usePlugin(LegacyDelimiterPlugin(SpanFactory { _, _ ->
+            val typedValue = TypedValue()
+            context.theme.resolveAttribute(colorNoteTextHighlight, typedValue, true)
+            BackgroundColorSpan(typedValue.data)
+        }))
         .usePlugin(TablePlugin.create(context))
         .usePlugin(object : AbstractMarkwonPlugin() {
             override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
-                builder.linkResolver(LinkResolverDef())
+                builder.linkResolver(links)
             }
         })
-        .usePlugin(SimpleExtPlugin.create { plugin: SimpleExtPlugin ->
-            plugin
-                .addExtension(
-                    /* length = */ 2,
-                    /* character = */ '=',
-                    /* spanFactory = */ SpanFactory { _, _ ->
-                        val typedValue = TypedValue()
-                        context.theme.resolveAttribute(colorNoteTextHighlight, typedValue, true)
-                        return@SpanFactory BackgroundColorSpan(typedValue.data)
-                    })
-        })
-        .usePlugin(CoilImagesPlugin.create(context, preferenceRepository))
+        .usePlugin(images)
         .apply {
             val mainColor = context.resolveAttribute(colorMarkdownTask)
             val backgroundColor = context.resolveAttribute(colorBackground)
@@ -73,6 +74,7 @@ object MarkwonModule {
                 TaskListPlugin.create(mainColor, mainColor, backgroundColor)
             else TaskListPlugin.create(context)
             usePlugin(taskPlugin)
+            if (footnotes) usePlugin(NativeFootnotesPlugin(context))
         }
         .build()
 

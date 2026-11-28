@@ -4,7 +4,8 @@
     <item
             android:id="@+id/action_pin_selected"
             android:title="@string/action_pin_unpin"
-            app:showAsAction="never"/>
+            android:icon="@drawable/ic_pin"
+            app:showAsAction="ifRoom"/>
     <item
         android:id="@+id/action_compact_preview_selected"
         android:title="@string/action_compact_preview"
@@ -16,11 +17,13 @@
     <item
             android:id="@+id/action_archive_selected"
             android:title="@string/action_archive"
-            app:showAsAction="never"/>
+            android:icon="@drawable/ic_archive_action"
+            app:showAsAction="always"/>
     <item
             android:id="@+id/action_delete_selected"
             android:title="@string/action_delete"
-            app:showAsAction="never"/>
+            android:icon="@drawable/ic_bin"
+            app:showAsAction="always"/>
     <item
             android:id="@+id/action_hide_selected"
             android:title="@string/action_hide"
@@ -36,6 +39,10 @@
     <item
             android:id="@+id/action_export_selected"
             android:title="@string/action_export"
+            app:showAsAction="never"/>
+    <item
+            android:id="@+id/action_more_note_actions"
+            android:title="@string/nodus_more_note_actions"
             app:showAsAction="never"/>
     <item
             android:id="@+id/action_select_all"

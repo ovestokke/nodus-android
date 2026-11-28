@@ -63,7 +63,7 @@ internal data class NodusPairingLink(val origin:String,val code:String) {
             val pairs=uri.rawQuery.split('&').map { part ->
                 val split=part.split('=',limit=2)
                 require(split.size==2 && split[0].isNotEmpty() && split[1].isNotEmpty())
-                URLDecoder.decode(split[0],StandardCharsets.UTF_8) to URLDecoder.decode(split[1],StandardCharsets.UTF_8)
+                URLDecoder.decode(split[0],StandardCharsets.UTF_8.name()) to URLDecoder.decode(split[1],StandardCharsets.UTF_8.name())
             }
             require(pairs.size==2 && pairs.map { it.first }.toSet()==setOf("origin","code"))
             val fields=pairs.toMap()

@@ -43,6 +43,8 @@ class KoinModulesTest : KoinTest {
                 definition<org.qosp.notes.data.sync.nodus.NodusConfigurationStore>(android.util.AtomicFile::class, Function1::class),
                 definition<org.qosp.notes.data.sync.nodus.integration.NodusAppBridge>(Function0::class,Function1::class),
                 definition<org.qosp.notes.data.sync.nodus.engine.NodusByteStore>(java.io.File::class,Long::class,Function1::class,Function2::class),
+                definition<org.qosp.notes.data.sync.nodus.integration.NodusAttachmentDrafts>(java.io.File::class,Function1::class),
+                definition<org.qosp.notes.data.export.SourceExports>(java.io.File::class,Function1::class),
                 definition<org.qosp.notes.data.sync.nodus.integration.NodusController>(Function0::class,Function1::class,org.qosp.notes.data.sync.nodus.engine.NodusEngineTransport::class),
                 definition<org.qosp.notes.components.workers.NodusSyncWorker>(Context::class,WorkerParameters::class),
                 definition<org.qosp.notes.data.sync.nodus.integration.NodusSyncService>(Function0::class, Function1::class,

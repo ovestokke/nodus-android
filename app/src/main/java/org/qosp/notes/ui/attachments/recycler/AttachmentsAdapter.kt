@@ -32,11 +32,11 @@ class AttachmentsAdapter(
         holder.bind(attachment)
     }
 
-    override fun getItemId(position: Int): Long = getItem(position).path.hashCode().toLong()
+    override fun getItemId(position: Int): Long = (getItem(position).localKey ?: getItem(position).path).hashCode().toLong()
 
     private class DiffCallback : DiffUtil.ItemCallback<Attachment>() {
         override fun areItemsTheSame(oldItem: Attachment, newItem: Attachment): Boolean {
-            return oldItem.path == newItem.path
+            return if (oldItem.localKey != null && newItem.localKey != null) oldItem.sameReferenceAs(newItem) else oldItem.path == newItem.path
         }
 
         override fun areContentsTheSame(oldItem: Attachment, newItem: Attachment): Boolean {

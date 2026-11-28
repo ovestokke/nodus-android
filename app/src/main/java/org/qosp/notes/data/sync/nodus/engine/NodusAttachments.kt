@@ -43,12 +43,15 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
             requireMediaType(mediaType)
             val sourceId = bytes.idFromUri(requireNotNull(blob.sourceUri))
             val stored = withContext(Dispatchers.IO) { if (bytes.file(sourceId).isFile) bytes.inspect(sourceId) else bytes.install(openSource, id = sourceId) }
+            val capturedMediaType = if (original.type == Attachment.Type.IMAGE && mediaType == "application/octet-stream" && stored.size.toLong() <= NodusImagePreview.MAX_BYTES)
+                withContext(Dispatchers.IO) { bytes.openVerified(stored.id, stored.size, stored.sha256).use { NodusImagePreview.mediaType(it) } } ?: mediaType
+                else mediaType
             db.withTransaction {
                 blob = requireNotNull(dao.blob(connectionId, ref.blobId))
                 require(blob.size == null)
                 val captured = blob.copy(size = stored.size, sha256 = stored.sha256, sourceUri = bytes.file(stored.id).toURI().toString())
                 val map = requireNotNull(dao.mappingByWire(connectionId, NodusResourceType.BLOB, ref.blobId))
-                val reservation = planning.enqueue(map.mappingId) { V2BlobReserve(it.deviceId, it.requestId, stored.size, stored.sha256, mediaType) }
+                val reservation = planning.enqueue(map.mappingId) { V2BlobReserve(it.deviceId, it.requestId, stored.size, stored.sha256, capturedMediaType) }
                 dao.storeReadiness(captured.copy(reservationOperationId = reservation), listOf(ref.copy(sourceUri = captured.sourceUri)))
             }
         } catch (cancel: CancellationException) {
@@ -211,7 +214,7 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
                 return@withLock NodusAttachmentProgress(true)
             }
             val stored = binary.download(config, blobId).use { result ->
-                require(result.status == 200 && result.length == metadata.size && result.mediaType == "application/octet-stream")
+                require(result.status == 200 && result.length == metadata.size && result.sha256 == metadata.sha256 && result.mediaType == "application/octet-stream")
                 require(result.disposition == "attachment" && (result.encoding == null || result.encoding == "identity"))
                 withContext(Dispatchers.IO) { bytes.install({ result.stream }, metadata.size, metadata.sha256) }
             }

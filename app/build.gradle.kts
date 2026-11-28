@@ -20,8 +20,8 @@ android {
         applicationId = "com.vstokke.nodus"
         minSdk = 24
         targetSdk = 37
-        versionCode = providers.gradleProperty("nodusVersionCode").orNull?.toInt() ?: 56
-        versionName = providers.gradleProperty("nodusVersionName").orNull ?: "1.5.15"
+        versionCode = providers.gradleProperty("nodusVersionCode").orNull?.toInt() ?: 1_006_000
+        versionName = providers.gradleProperty("nodusVersionName").orNull ?: "1.6.0"
 
         testInstrumentationRunner = "org.qosp.notes.TestRunner"
 
@@ -124,6 +124,10 @@ android {
     }
 }
 
+// Markwon 4.6.2 was published against the old Maven group, whose Java packages overlap.
+// Keep exactly one complete CommonMark train in every app/test/instrumentation configuration.
+configurations.configureEach { exclude(group = "com.atlassian.commonmark") }
+
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_17
@@ -132,6 +136,27 @@ kotlin {
             "-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi",
             "-opt-in=kotlinx.coroutines.FlowPreview",
         )
+    }
+}
+
+// Host-JVM canonical-server acceptance only. The path carries no credential material.
+afterEvaluate {
+    // AGP configures unit-test report defaults late; apply and verify our overrides afterwards.
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        providers.gradleProperty("nodusFixtureDir").orNull?.let { fixtureDirectory ->
+            systemProperty("nodus.fixture.dir", fixtureDirectory)
+            outputs.upToDateWhen { false }
+            outputs.cacheIf { false }
+            val xmlDirectory=layout.buildDirectory.dir("test-results/$name-canonical").get().asFile
+            val htmlDirectory=layout.buildDirectory.dir("reports/tests/$name-canonical").get().asFile
+            reports.junitXml.outputLocation.set(xmlDirectory)
+            reports.html.outputLocation.set(htmlDirectory)
+            doFirst {
+                check(reports.junitXml.outputLocation.get().asFile==xmlDirectory && reports.html.outputLocation.get().asFile==htmlDirectory) {
+                    "Canonical report directory was overridden"
+                }
+            }
+        }
     }
 }
 
@@ -209,6 +234,10 @@ dependencies {
 
     // Markwon
     implementation(libs.bundles.markwon)
+    implementation(libs.commonmarkCore)
+    implementation(libs.commonmarkTables)
+    implementation(libs.commonmarkStrikethrough)
+    implementation(libs.commonmarkFootnotes)
 
     // Work Manager
     implementation(libs.workRuntimeKtx)

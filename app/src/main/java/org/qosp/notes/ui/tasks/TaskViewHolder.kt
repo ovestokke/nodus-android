@@ -22,6 +22,7 @@ import org.qosp.notes.ui.utils.dp
 import org.qosp.notes.ui.utils.ellipsize
 import org.qosp.notes.ui.utils.getDrawableCompat
 import org.qosp.notes.ui.utils.hideKeyboard
+import org.qosp.notes.ui.utils.handleEditorNextAction
 import org.qosp.notes.ui.utils.requestFocusAndKeyboard
 import org.qosp.notes.ui.utils.resolveAttribute
 import org.qosp.notes.ui.utils.setHttpLinkText
@@ -93,14 +94,9 @@ class TaskViewHolder(
                     }
                 }
 
-                editText.setOnEditorActionListener { v, actionId, event ->
-                    when (actionId) {
-                        EditorInfo.IME_ACTION_NEXT -> {
-                            listener.onNext(bindingAdapterPosition)
-                            true
-                        }
-                        else -> false
-                    }
+                editText.setOnEditorActionListener { field, actionId, event ->
+                    if (bindingAdapterPosition == RecyclerView.NO_POSITION) false
+                    else handleEditorNextAction(field, actionId, event) { listener.onNext(bindingAdapterPosition) }
                 }
             }
         }

@@ -47,6 +47,7 @@ class NodusAttachmentsTest {
     private var downloadLength: String?=null
     private var downloadType="application/octet-stream"
     private var downloadStatus=200
+    private var downloadHash:String?=null
     private var downloadDisposition="attachment"
     private val remote=mutableMapOf<String,V2Blob>()
     private val sent=mutableListOf<NodusOutbox>()
@@ -103,7 +104,7 @@ class NodusAttachmentsTest {
         }
         override suspend fun download(configuration: NodusConfiguration,blobId: String): NodusDownload {
             assertEquals(config.credentialEpoch,configuration.credentialEpoch)
-            return NodusDownload(downloadStatus,downloadLength ?: remote.getValue(blobId).size,downloadType,downloadDisposition,null,if (interruptDownload) object:InputStream(){override fun read():Int=throw IOException("interrupted")} else ByteArrayInputStream(downloadPayload ?: payload))
+            return NodusDownload(downloadStatus,downloadLength ?: remote.getValue(blobId).size,downloadType,downloadDisposition,null,if (interruptDownload) object:InputStream(){override fun read():Int=throw IOException("interrupted")} else ByteArrayInputStream(downloadPayload ?: payload), sha256=downloadHash ?: remote.getValue(blobId).sha256)
         }
     }
     private fun receipt(id:String,rev:String,state:String)=NodusHttpResult(200,"""{"resourceType":"blob","resourceId":"$id","revision":"$rev","state":"$state"}""".toByteArray())
@@ -165,6 +166,23 @@ class NodusAttachmentsTest {
         assertEquals(uploads[0].first.sourceFileId,uploads[1].first.sourceFileId)
         assertArrayEquals(payload,uploads[1].second)
         assertEquals(1,sent.count { it.path.endsWith("attachments") })
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun imageCaptureClassifiesOnlyTheRetainedRasterBytesBeforeReservation():Unit=runBlocking {
+        val payload=ByteArrayOutputStream().use {output ->
+            android.graphics.Bitmap.createBitmap(2,2,android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG,100,output)
+            output.toByteArray()
+        }
+        val image=original.copy(type=Attachment.Type.IMAGE,fileName="original.png")
+        db.noteDao.update(db.noteDao.getById(11).first()!!.copy(attachments=listOf(image)).toEntity())
+        val ref=engine().capture("root","image",image,"application/octet-stream"){ByteArrayInputStream(payload)}
+        val reservation=dao.outbox("c",dao.blob("c",ref.blobId)!!.reservationOperationId!!)!!
+        assertEquals("image/png",NodusJson.decode(V2BlobReserve.serializer(),wireString(reservation.body!!)).mediaType)
+        assertArrayEquals(payload,File(java.net.URI(dao.blob("c",ref.blobId)!!.sourceUri!!)).readBytes())
+        val same=engine().capture("root","image",image,"image/jpeg"){error("an existing capture must not reopen its original")}
+        assertEquals(ref.attachmentId,same.attachmentId)
+        assertArrayEquals(reservation.body,dao.outbox("c",reservation.operationId)!!.body)
     }
 
     @Test fun rotationAfterUnknownUploadNeverCreatesNewKeyOrReference(): Unit=runBlocking {
@@ -244,13 +262,14 @@ class NodusAttachmentsTest {
         assertFalse(engine().download("../escape").ready)
     }
     @Test fun downloadedHashLengthTypeAndPartialStatusMismatchesNeverInstall(): Unit=runBlocking {
-        for (case in 0..5) {
+        for (case in 0..6) {
             val id="remote$case"; remoteDownload(id)
             downloadPayload=if(case==0) byteArrayOf(9,9,9,9,9,9) else if(case==1) byteArrayOf(0) else payload
             downloadLength=if(case==2) "999" else payload.size.toString()
             downloadType=if(case==3) "text/html" else "application/octet-stream"
             downloadStatus=if(case==4) 206 else 200
             downloadDisposition=if(case==5) "inline; filename=../../active.html" else "attachment"
+            downloadHash=if(case==6) "0".repeat(64) else null
             assertFalse(engine().download(id).ready)
             assertEquals(NodusReadiness.ERROR,dao.blob("c",id)!!.state)
             assertNull(dao.blob("c",id)!!.sourceUri)

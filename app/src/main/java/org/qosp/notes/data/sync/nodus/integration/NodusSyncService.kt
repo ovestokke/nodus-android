@@ -98,6 +98,9 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             drained.queueContinuation?.let { continuation -> persist(state.copy(intentRow=continuation.intentRowId,operationRow=continuation.operationRowId,intentEnded=continuation.intentStreamEnded,operationEnded=continuation.operationStreamEnded,retryAtMillis=continuation.retryAtMillis)) }
             blocks+=drained.blocked
             if(drained.retryAtMillis!=null) return@withLock NodusExecution(true,blocks,drained.retryAtMillis)
+            val conflicts=if(includeConflicts) engine.discoverConflicts(
+                refresh=db.nodusDao.cursor(connectionId,"v2",NodusStream.CONFLICTS)?.until==null,maxPages=1) else null
+            conflicts?.let { blocks+=it.blocked;it.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)) } }
             val beforeCursor=db.nodusDao.cursor(connectionId,"v2",NodusStream.CHANGES)?.cursor ?: "0"
             val beforeTransfers=db.nodusDao.attachmentTransfers(connectionId).map { it.noteId to it.attachmentId }.toSet()
             val pull=engine.pullChanges(projectionAfter=state.projectionAfter)
@@ -108,8 +111,6 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             blocks+=pull.blocked
             pull.projections?.let { persist(state.copy(projectionAfter=if(it.examined<100) "0" else it.nextRevision)) }
             pull.retryAtMillis?.let { persist(state.copy(retryAtMillis=it)) }
-            val conflicts=if(includeConflicts) engine.discoverConflicts(maxPages=1) else null
-            conflicts?.let { blocks+=it.blocked;it.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)) } }
             blocks+=db.nodusDao.captures(connectionId).filter { it.state=="BLOCKED" }.map { "capture:${it.id}:${it.errorCode}" }
             persist(state.copy(lastError=blocks.distinct().take(100).joinToString("\n").takeIf { it.isNotEmpty() }))
             if(blocks.any { it=="realm_mismatch" }) db.withTransaction {

@@ -22,10 +22,14 @@ import kotlinx.coroutines.runBlocking
 import org.commonmark.node.Image
 import org.qosp.notes.data.sync.nextcloud.NextcloudConfig
 import org.qosp.notes.preferences.PreferenceRepository
+import org.qosp.notes.preferences.CloudService
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Now adds an authentication header to the image requests so we can load images from sync providers like Nextcloud
+ * Nextcloud image authentication is restricted to the selected provider's exact origin.
+ * Canonical Nodus assets are handled separately by the note-scoped local-byte reader.
  *
  * Original version:
  * @author Tyler Wong
@@ -117,7 +121,8 @@ class CoilImagesPlugin internal constructor(coilStore: CoilStore, imageLoader: I
             }
 
             override fun onError(error: Drawable?) {
-                if (cache.remove(drawable) != null) {
+                if (cache.remove(drawable) != null || !loaded.get()) {
+                    loaded.set(true)
                     if (error != null && drawable.isAttached) {
                         DrawableUtils.applyIntrinsicBoundsIfEmpty(error)
                         drawable.result = error
@@ -132,16 +137,7 @@ class CoilImagesPlugin internal constructor(coilStore: CoilStore, imageLoader: I
             return create(
                 object : CoilStore {
                     override fun load(drawable: AsyncDrawable): ImageRequest {
-                        return ImageRequest.Builder(context)
-                            .data(drawable.destination)
-                            .apply {
-                                runBlocking {
-                                    (NextcloudConfig.fromPreferences(preferenceRepository).firstOrNull())
-                                    ?.authenticationHeaders
-                                    ?.forEach { (key, value) -> addHeader(key, value) }
-                                }
-                            }
-                            .build()
+                        return runBlocking { request(context, preferenceRepository, drawable.destination) }
                     }
 
                     override fun cancel(disposable: Disposable) {
@@ -150,6 +146,24 @@ class CoilImagesPlugin internal constructor(coilStore: CoilStore, imageLoader: I
                 },
                 imageLoader(context)
             )
+        }
+
+        internal fun imageUrl(destination: String): HttpUrl? = destination.toHttpUrlOrNull()?.takeIf {
+            it.isHttps && it.username.isEmpty() && it.password.isEmpty()
+        }
+
+        internal suspend fun request(context: Context, preferences: PreferenceRepository, destination: String): ImageRequest {
+            val url = imageUrl(destination)
+            val builder = ImageRequest.Builder(context).data(url?.toString())
+            // Canonical relative references belong to the note-scoped Nodus reader.
+            // Stale Nextcloud credentials must not accompany arbitrary Markdown URLs.
+            if (url != null && preferences.get<CloudService>().firstOrNull() == CloudService.NEXTCLOUD) {
+                val config = NextcloudConfig.fromPreferences(preferences).firstOrNull()
+                val origin = config?.remoteAddress?.toHttpUrlOrNull()
+                if (origin != null && url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port)
+                    config.authenticationHeaders.forEach { (key, value) -> builder.addHeader(key, value) }
+            }
+            return builder.build()
         }
 
         fun create(

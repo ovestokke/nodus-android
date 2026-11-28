@@ -117,7 +117,9 @@ class BackupManager(
                 id = 0L,
                 notebookId = notebooksMap[note.notebookId],
                 attachments = note.attachments.map { attachment ->
-                    if (attachment.fileName.isNotEmpty()) {
+                    // Only an included archive entry has an empty path. A live reference's
+                    // canonical filename is metadata, not a replacement local storage path.
+                    if (attachment.path.isEmpty() && attachment.fileName.isNotEmpty()) {
                         attachment.copy(
                             path = getAttachmentUri(context, attachment.fileName).toString(),
                             fileName = ""

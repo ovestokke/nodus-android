@@ -6,10 +6,9 @@
     <!-- Change editor between view and edit mode -->
     <item
         android:id="@+id/action_change_mode"
-        android:icon="@drawable/ic_show"
-        android:title="@string/action_change_mode"
+        android:title="@string/nodus_preview"
         android:visible="false"
-        app:showAsAction="ifRoom"/>
+        app:showAsAction="always"/>
     <item
             android:id="@+id/action_pin_note"
             android:icon="@drawable/ic_pin"
@@ -21,7 +20,7 @@
             android:icon="@drawable/ic_bell"
             android:title="@string/reminders"
             android:visible="false"
-            app:showAsAction="ifRoom"/>
+            app:showAsAction="never"/>
     <item
             android:id="@+id/action_restore_note"
             android:title="@string/action_restore"
@@ -41,18 +40,19 @@
     <item
             android:id="@+id/action_archive_note"
             android:title="@string/action_archive"
+            android:icon="@drawable/ic_archive_action"
             android:visible="false"
-            app:showAsAction="never"/>
+            app:showAsAction="always"/>
     <item
         android:id="@+id/action_uncheck_all_tasks"
         android:title="@string/action_uncheck_all_tasks"
         android:visible="true"
-        app:showAsAction="ifRoom"/>
+        app:showAsAction="never"/>
     <item
         android:id="@+id/action_remove_all_checked_tasks"
         android:title="@string/action_remove_all_checked_tasks"
         android:visible="true"
-        app:showAsAction="ifRoom"/>
+        app:showAsAction="never"/>
     <item
             android:id="@+id/action_delete_note"
             android:title="@string/action_delete"
@@ -89,6 +89,10 @@
             android:title="@string/action_enable_markdown"
             android:visible="false"
             app:showAsAction="never"/>
+    <item android:id="@+id/action_export_source" android:title="@string/nodus_source_export" android:visible="false" app:showAsAction="never"/>
+    <item android:id="@+id/action_nodus_attachment_order" android:title="@string/nodus_attachment_order" android:visible="false" app:showAsAction="never"/>
+    <item android:id="@+id/action_nodus_attachment_drafts" android:title="@string/nodus_attachment_drafts" android:visible="false" app:showAsAction="never"/>
+    <item android:id="@+id/action_nodus_attachment_insert" android:title="@string/nodus_attachment_insert" android:visible="false" app:showAsAction="never"/>
     <item
             android:id="@+id/action_attach_file"
             android:title="@string/action_attach_files"
@@ -106,7 +110,7 @@
             app:showAsAction="never"/>
     <item
             android:id="@+id/action_view_tags"
-            android:title="@string/nav_tags"
+            android:title="@string/nodus_nav_labels"
             android:visible="false"
             app:showAsAction="never"/>
     <item

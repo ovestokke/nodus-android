@@ -4,6 +4,6 @@
     <dimen name="card_note_padding">12dp</dimen>
     <dimen name="card_note_icon_size">16dp</dimen>
     <dimen name="icon_indicator_empty_size">96dp</dimen>
-    <dimen name="app_bar_elevation">8dp</dimen>
+    <dimen name="app_bar_elevation">2dp</dimen>
 
 </resources>

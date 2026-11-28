@@ -16,7 +16,7 @@ import org.qosp.notes.databinding.FragmentDeletedBinding
 import org.qosp.notes.databinding.LayoutNoteBinding
 import org.qosp.notes.ui.common.AbstractNotesFragment
 import org.qosp.notes.ui.common.AbstractNotesViewModel
-import org.qosp.notes.ui.common.BaseDialog
+import org.qosp.notes.ui.common.showPermanentDeleteDialog
 import org.qosp.notes.ui.utils.navigateSafely
 import org.qosp.notes.ui.utils.viewBinding
 
@@ -39,7 +39,7 @@ class DeletedFragment : AbstractNotesFragment(R.layout.fragment_deleted) {
     override val toolbar: Toolbar
         get() = binding.layoutAppBar.toolbar
     override val toolbarTitle: String
-        get() = getString(R.string.nav_deleted)
+        get() = getString(R.string.nodus_nav_trash)
     override val secondaryToolbar: Toolbar
         get() = binding.layoutAppBar.toolbarSelection
     override val secondaryToolbarMenuRes = R.menu.deleted_selected_notes
@@ -88,16 +88,5 @@ class DeletedFragment : AbstractNotesFragment(R.layout.fragment_deleted) {
         return true
     }
 
-    private fun showEmptyBinDialog() {
-        BaseDialog.build(requireContext()) {
-            setTitle(R.string.empty_bin_warning_title)
-            setMessage(R.string.empty_bin_warning_text)
-            setPositiveButton(R.string.yes) { di, _ ->
-                model.permanentlyDeleteNotesInBin()
-                di.dismiss()
-            }
-            setNegativeButton(R.string.no) { di, _ -> di.dismiss() }
-        }
-            .show()
-    }
+    private fun showEmptyBinDialog() = showPermanentDeleteDialog()
 }

@@ -19,11 +19,21 @@ interface ReminderDao {
     @Insert(onConflict=OnConflictStrategy.REPLACE)
     suspend fun appliedAlarm(value:org.qosp.notes.data.model.ReminderAlarmState)
 
+    /** Retain cancellation IDs atomically with physical reminder cascade deletion, including legacy alarms. */
+    @Query("INSERT OR IGNORE INTO reminder_alarm_state (id,noteId,date,name,fingerprint) SELECT id,noteId,date,name,alarmFingerprint FROM reminders WHERE noteId=:noteId")
+    suspend fun retainAlarmCancellations(noteId:Long)
+
     @Query("DELETE FROM reminder_alarm_state WHERE id=:id")
     suspend fun removeAlarmState(id:Long)
 
     @Query("DELETE FROM reminders WHERE id=:id AND noteId=:noteId AND date=:date AND name=:name AND alarmFingerprint=:fingerprint AND date<=:now AND EXISTS(SELECT 1 FROM notes WHERE notes.id=:noteId AND isDeleted=0)")
     suspend fun consumeAlarm(id:Long,noteId:Long,date:Long,name:String,fingerprint:String,now:Long):Int
+
+    @Query("DELETE FROM reminder_alarm_state WHERE noteId=:noteId")
+    suspend fun invalidateNoteAlarms(noteId: Long)
+
+    @Query("DELETE FROM reminder_alarm_state WHERE id=:id AND noteId=:noteId AND date=:date AND name=:name AND fingerprint=:fingerprint AND EXISTS(SELECT 1 FROM reminders r JOIN notes n ON n.id=r.noteId WHERE r.id=:id AND r.noteId=:noteId AND r.date=:date AND r.name=:name AND r.alarmFingerprint=:fingerprint AND r.date<=:now AND n.isDeleted=0)")
+    suspend fun consumeAppliedAlarm(id:Long,noteId:Long,date:Long,name:String,fingerprint:String,now:Long):Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(reminder: Reminder): Long

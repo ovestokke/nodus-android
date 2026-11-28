@@ -1,0 +1,95 @@
+{
+  "schema": "nodus.markdown-corpus/v1",
+  "cases": [
+    {
+      "id": "headings",
+      "source": "# First\n\n## Second\n\n### Third\n\n#### Fourth\n\n##### Fifth\n\n###### Sixth\n",
+      "features": ["commonmark-headings"],
+      "expected": {"headings": [{"level": 1, "text": "First"}, {"level": 2, "text": "Second"}, {"level": 3, "text": "Third"}, {"level": 4, "text": "Fourth"}, {"level": 5, "text": "Fifth"}, {"level": 6, "text": "Sixth"}]}
+    },
+    {
+      "id": "inline-formatting",
+      "source": "**Strong** and *gentle* with ~~removed~~ and `literal [link](https://example.invalid/code)`.\n",
+      "features": ["commonmark-emphasis", "commonmark-code", "gfm-strikethrough"],
+      "expected": {"inline": [{"kind": "strong", "text": "Strong"}, {"kind": "emphasis", "text": "gentle"}, {"kind": "strikethrough", "text": "removed"}, {"kind": "code", "text": "literal [link](https://example.invalid/code)"}], "links": []}
+    },
+    {
+      "id": "soft-and-hard-breaks",
+      "source": "First line\r\nsecond line  \r\nthird line\\\r\nfourth line\r\n\r\nA new paragraph.\r\n",
+      "features": ["commonmark-hard-breaks", "soft-break-newline"],
+      "expected": {"lineBreaks": 3, "textContains": ["First line second line third line fourth line", "A new paragraph."]}
+    },
+    {
+      "id": "nested-and-ordered-lists",
+      "source": "- Parent\n  - Child\n- Sibling\n\n3. Third\n4. Fourth\n",
+      "features": ["commonmark-lists"],
+      "expected": {"lists": [{"ordered": false, "start": null, "depth": 0, "items": ["Parent", "Sibling"]}, {"ordered": false, "start": null, "depth": 1, "items": ["Child"]}, {"ordered": true, "start": 3, "depth": 0, "items": ["Third", "Fourth"]}]}
+    },
+    {
+      "id": "blockquote",
+      "source": "> Keep the original.\n> Read before editing.\n",
+      "features": ["commonmark-blockquotes", "soft-break-newline"],
+      "expected": {"blockquotes": ["Keep the original. Read before editing."], "lineBreaks": 1}
+    },
+    {
+      "id": "fenced-code-literal-content",
+      "source": "```text\n  [^not-a-reference]\n<script>literal only</script>\ntrailing  \n```\n",
+      "features": ["commonmark-code", "footnote-literal-code"],
+      "expected": {"codeBlocks": [{"info": "text", "text": "  [^not-a-reference]\n<script>literal only</script>\ntrailing  \n"}], "footnotes": [], "links": [], "images": []}
+    },
+    {
+      "id": "aligned-table",
+      "source": "| Left | Center | Right |\n| :--- | :---: | ---: |\n| Cable | Ready | 2 m |\n| Switch | Waiting | 1 |\n",
+      "features": ["gfm-tables"],
+      "expected": {"tables": [{"header": ["Left", "Center", "Right"], "rows": [["Cable", "Ready", "2 m"], ["Switch", "Waiting", "1"]], "align": ["left", "center", "right"]}]}
+    },
+    {
+      "id": "task-list",
+      "source": "- [ ] Keep pending\n- [x] Already checked\n",
+      "features": ["gfm-tasks"],
+      "expected": {"tasks": [{"text": "Keep pending", "checked": false}, {"text": "Already checked", "checked": true}]}
+    },
+    {
+      "id": "links-and-reference-destinations",
+      "source": "[Guide](https://example.invalid/a\\(b\\)?x=1&y=2) and [reference][manual].\n\n[manual]: ../manual.md \"Manual\"\n",
+      "features": ["commonmark-links"],
+      "expected": {"links": [{"text": "Guide", "destination": "https://example.invalid/a(b)?x=1&y=2"}, {"text": "reference", "destination": "../manual.md"}], "images": []}
+    },
+    {
+      "id": "image-destination",
+      "source": "![A small diagram](https://example.invalid/diagram.png)\n",
+      "features": ["commonmark-images"],
+      "expected": {"images": [{"alt": "A small diagram", "destination": "https://example.invalid/diagram.png"}], "links": []}
+    },
+    {
+      "id": "inert-raw-html",
+      "source": "Before.\n\n<script>window.__corpusUnsafe = true</script>\n\n<img src=\"https://example.invalid/html-image.png\" onerror=\"window.__corpusUnsafe=true\">\n\n<iframe src=\"https://example.invalid/frame\"></iframe>\n\nAfter.\n",
+      "features": ["raw-html-inert"],
+      "expected": {"inertHtml": true, "images": [], "textContains": ["Before.", "After."]}
+    },
+    {
+      "id": "footnote-single",
+      "source": "Keep a copy[^one].\n\n[^one]: The original stays available.\n",
+      "features": ["footnotes"],
+      "expected": {"footnotes": [{"label": "one", "references": 1, "text": "The original stays available."}], "links": []}
+    },
+    {
+      "id": "footnotes-repeated-and-linked",
+      "source": "First[^second], repeated[^second], then another[^first].\n\n[^first]: A later definition.\n[^second]: Read the [guide](https://example.invalid/guide).\n",
+      "features": ["footnotes", "commonmark-links"],
+      "expected": {"footnotes": [{"label": "second", "references": 2, "text": "Read the guide."}, {"label": "first", "references": 1, "text": "A later definition."}], "links": [{"text": "guide", "destination": "https://example.invalid/guide"}]}
+    },
+    {
+      "id": "footnote-missing-and-code",
+      "source": "Unresolved [^missing] and literal `[^literal]`.\n",
+      "features": ["footnotes", "commonmark-code"],
+      "expected": {"footnotes": [], "inline": [{"kind": "code", "text": "[^literal]"}], "textContains": ["Unresolved [^missing] and literal [^literal]."], "links": []}
+    },
+    {
+      "id": "source-bytes-are-not-render-normalization",
+      "source": "\ufeffAn English note about café tools.\r\n\r\n\tindented code  \r\n\r\nTrailing spaces stay here.  \r\n\r\n",
+      "features": ["source-preservation", "commonmark-code"],
+      "expected": {"codeBlocks": [{"info": "", "text": "indented code  \n"}], "textContains": ["An English note about café tools.", "Trailing spaces stay here."]}
+    }
+  ]
+}

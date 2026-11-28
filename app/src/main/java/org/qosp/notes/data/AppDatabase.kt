@@ -56,7 +56,7 @@ import org.qosp.notes.data.sync.nodus.storage.NodusTracking
         NodusBlobTransfer::class,
         NodusAttachmentTransfer::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 @TypeConverters(DatabaseConverters::class)
@@ -75,6 +75,7 @@ abstract class AppDatabase : RoomDatabase() {
         const val DB_NAME = "notes_database"
 
         val MIGRATION_5_6: Migration = NodusMigration5To6
+        val MIGRATION_6_7: Migration = org.qosp.notes.data.sync.nodus.storage.NodusMigration6To7
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

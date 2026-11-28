@@ -33,7 +33,7 @@ class BinCleaningWorker(
             }
             .toTypedArray()
 
-        noteRepository.deleteNotes(*toBeDeleted)
+        noteRepository.deleteAutomaticNotes(*toBeDeleted)
         mediaStorageManager.cleanUpStorage()
 
         Result.success()

@@ -31,12 +31,13 @@ fun Attachment.Companion.fromUri(context: Context, uri: Uri): Attachment {
         mimeType.startsWith("audio") -> Attachment.Type.AUDIO
         else -> Attachment.Type.GENERIC
     }
-    return Attachment(type, uri.toString(), description)
+    return Attachment(type, uri.toString(), description, fileName = description)
 }
 
 fun getAttachmentUri(context: Context, path: String, mediaFolder: String = App.MEDIA_FOLDER): Uri? {
+    val uri = Uri.parse(path)
     return when {
-        path.startsWith("content://") || path.startsWith("file://") -> Uri.parse(path)
+        uri.scheme.equals("content", true) || uri.scheme.equals("file", true) -> uri.normalizeScheme()
         else -> {
             runCatching {
                 val dir = File(context.filesDir, mediaFolder).also { it.mkdir() }

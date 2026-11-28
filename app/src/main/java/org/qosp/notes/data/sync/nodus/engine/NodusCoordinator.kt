@@ -104,10 +104,41 @@ internal class NodusCoordinator(
             val response = transport.get(current, "/api/v2/conflicts", query)
             if (response.status != 200) return@withLock readFailure(response, index)
             val page = decode(V2Conflicts.serializer(), response)
+            val canonical = mutableListOf<NodusSnapshot>()
+            val records = page.conflicts.map { conflict ->
+                // An apply on another client has no local receipt. Read its target AFTER
+                // observing the terminal state, rather than trusting a pre-apply snapshot.
+                val proposal = conflict.operation as? V2Proposal.Native
+                val resolved = if (conflict.state == ConflictState.APPLIED && proposal != null &&
+                    dao.hasLocalConflictEvidence(connectionId, conflict.id) && dao.conflict(connectionId, conflict.id)?.resolutionRevision == null &&
+                    dao.resolutionReceipt(connectionId, "/api/v2/conflicts/${conflict.id}/apply") == null) {
+                    val parts = proposal.path.split('/')
+                    val target = "/api/v2/${parts[3]}/${parts[4]}"
+                    val result = transport.get(current, target)
+                    if (result.status != 200) return@withLock readFailure(result, index)
+                    when (parts[3]) {
+                        "notes" -> decode(V2Note.serializer(), result).let { note ->
+                            require(note.id == parts[4])
+                            NodusSnapshot(connectionId, NodusResourceType.NOTE, note.id, note.revision, result.body, note.state == NoteState.PURGED)
+                        }
+                        "tags" -> decode(V2Tag.serializer(), result).let { tag ->
+                            require(tag.id == parts[4])
+                            NodusSnapshot(connectionId, NodusResourceType.TAG, tag.id, tag.revision, result.body, tag.deleted)
+                        }
+                        "notebooks" -> decode(V2Notebook.serializer(), result).let { book ->
+                            require(book.id == parts[4])
+                            NodusSnapshot(connectionId, NodusResourceType.NOTEBOOK, book.id, book.revision, result.body, book.deleted)
+                        }
+                        else -> null
+                    }?.also { canonical += it }
+                } else null
+                NodusConflictRecord(connectionId, conflict.id, conflict.state.name.lowercase(), conflict.parent,
+                    NodusJson.encode(V2Conflict.serializer(), conflict).toByteArray(), resolved?.revision)
+            }
             db.withTransaction {
                 require(sameIdentity(current, checkedConfiguration()))
-                dao.storePage(connectionId, NodusStream.CONFLICTS, old?.cursor ?: "0", old?.until, page.cursor, page.until, page.hasMore, emptyList(),
-                    page.conflicts.map { NodusConflictRecord(connectionId, it.id, it.state.name.lowercase(), it.parent, NodusJson.encode(V2Conflict.serializer(), it).toByteArray()) })
+                canonical.forEach { dao.storeCanonicalRead(it) }
+                dao.storePage(connectionId, NodusStream.CONFLICTS, old?.cursor ?: "0", old?.until, page.cursor, page.until, page.hasMore, emptyList(), records)
             }
             if (!page.hasMore) return@withLock NodusSyncProgress(index + 1, false)
         }
@@ -181,6 +212,7 @@ internal class NodusCoordinator(
                 if (intentEnd) return@withLock progress(dao.hasQueueWork(connectionId))
                 continue
             }
+            val beforeOperationRow = operationRow
             operationRow = row.scanRowId; examined++
             val operation = row.operation
             val historicalApply = Regex("^/api/v2/conflicts/([A-Za-z0-9_-]{1,128})/apply$").matchEntire(operation.path)
@@ -201,7 +233,11 @@ internal class NodusCoordinator(
             val code = dao.latestEvidence(connectionId, operation.operationId)?.errorCode
             if (code?.startsWith("manual:") == true) { blocks += "${operation.operationId}:$code"; continue }
             val retryAt = code?.takeIf { it.startsWith("retry_at:") }?.removePrefix("retry_at:")?.toLongOrNull()
-            if (retryAt != null && now() < retryAt) return@withLock progress(retryAt = retryAt)
+            if (retryAt != null && now() < retryAt) {
+                // Timed deferral must resume AT this candidate, not skip it after the deadline.
+                operationRow = beforeOperationRow
+                return@withLock progress(retryAt = retryAt)
+            }
             val dependency = dependencyBlock(operation)
             if (dependency != null) { blocks += "${operation.operationId}:$dependency"; continue }
             dao.markAttempt(connectionId, operation.operationId)
@@ -214,6 +250,7 @@ internal class NodusCoordinator(
             } catch (_: Exception) {
                 val deadline = now() + 1000
                 unknown(operation, null, "retry_at:$deadline")
+                operationRow = beforeOperationRow
                 blocks += "transport_unknown"
                 return@withLock progress(retryAt = deadline)
             }
@@ -250,6 +287,7 @@ internal class NodusCoordinator(
                 OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE -> {
                     val deadline = retryDeadline(result.retryAfter)
                     unknown(operation, result, "retry_at:$deadline")
+                    operationRow = beforeOperationRow
                     return@withLock progress(retryAt = deadline)
                 }
                 else -> {

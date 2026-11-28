@@ -50,6 +50,32 @@ class NodusBinaryTransportTest {
         } finally {file.delete()}
     } }
 
+    @Test fun successfulDownloadRequiresCanonicalSingleHeadersAndReturnsTheDigest()=tls { server,config,transport -> runBlocking {
+        val payload="binary"
+        val hash=MessageDigest.getInstance("SHA-256").digest(payload.toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
+        fun response()=MockResponse.Builder().body(payload).setHeader("Content-Type","application/octet-stream")
+            .setHeader("Content-Disposition","attachment").setHeader("ETag","\"sha256-$hash\"")
+            .setHeader("X-Content-Type-Options","nosniff").setHeader("Accept-Ranges","bytes")
+        server.enqueue(response().build())
+        transport.download(config,"b").use {
+            assertEquals(hash,it.sha256);assertEquals(payload,it.stream.bufferedReader().readText())
+        }
+        for(case in 0..6) {
+            val invalid=response()
+            when(case) {
+                0 -> invalid.removeHeader("ETag")
+                1 -> invalid.setHeader("ETag","weak-or-invalid")
+                2 -> invalid.removeHeader("X-Content-Type-Options")
+                3 -> invalid.setHeader("Accept-Ranges","none")
+                4 -> invalid.setHeader("Content-Range","bytes 0-5/6")
+                5 -> invalid.addHeader("Content-Length","6")
+                6 -> invalid.setHeader("Content-Encoding","gzip")
+            }
+            server.enqueue(invalid.build())
+            assertThrows(Exception::class.java){runBlocking{transport.download(config,"b").close()}}
+        }
+    } }
+
     @Test fun authenticatedDownloadNeverFollowsRedirectOrUsesRemoteFilenameAsAPath()=tls { server,config,transport -> runBlocking {
         for(code in listOf(301,302,303,307,308)) {
             server.enqueue(MockResponse.Builder().code(code).addHeader("Location","https://other.example/private").addHeader("Content-Disposition","attachment; filename=../../active.html").build())

@@ -2,6 +2,8 @@ package org.qosp.notes.ui.search
 
 import android.os.Bundle
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import androidx.core.view.isVisible
 import androidx.appcompat.widget.Toolbar
 import androidx.core.widget.doAfterTextChanged
 import androidx.navigation.fragment.FragmentNavigatorExtras
@@ -16,6 +18,7 @@ import org.qosp.notes.databinding.FragmentSearchBinding
 import org.qosp.notes.databinding.LayoutNoteBinding
 import org.qosp.notes.ui.common.AbstractNotesFragment
 import org.qosp.notes.ui.utils.navigateSafely
+import org.qosp.notes.ui.utils.hideKeyboard
 import org.qosp.notes.ui.utils.requestFocusAndKeyboard
 import org.qosp.notes.ui.utils.viewBinding
 
@@ -35,6 +38,8 @@ class SearchFragment : AbstractNotesFragment(resId = R.layout.fragment_search) {
         get() = binding.layoutSwipeRefresh
     override val emptyIndicator: View
         get() = binding.indicatorNotesEmpty
+    override val snackbarLayout: View
+        get() = binding.root
     override val toolbar: Toolbar
         get() = binding.toolbar
 
@@ -44,6 +49,14 @@ class SearchFragment : AbstractNotesFragment(resId = R.layout.fragment_search) {
 
         binding.editTextSearch.doAfterTextChanged { text ->
             model.setSearchQuery(text.toString())
+            binding.clearSearch.isVisible = !text.isNullOrEmpty()
+        }
+        binding.clearSearch.setOnClickListener {
+            binding.editTextSearch.setText("")
+            binding.editTextSearch.requestFocusAndKeyboard()
+        }
+        binding.editTextSearch.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) { view.hideKeyboard(); true } else false
         }
 
         when {

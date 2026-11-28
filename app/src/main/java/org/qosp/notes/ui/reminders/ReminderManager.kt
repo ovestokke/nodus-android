@@ -25,6 +25,7 @@ class ReminderManager(
     private val reminderRepository: ReminderRepository,
     private val noteRepository: NoteRepository,
     private val db:org.qosp.notes.data.AppDatabase,
+    private val nodus:org.qosp.notes.data.sync.nodus.integration.NodusAppBridge,
 ) {
     private companion object { val alarmLock=Mutex() }
     private fun requestBroadcast(reminderId: Long, noteId: Long, flag: Int = PendingIntent.FLAG_UPDATE_CURRENT, dueAt:Long?=null, name:String?=null, fingerprint:String?=null): PendingIntent? {
@@ -88,12 +89,14 @@ class ReminderManager(
         if (!keepIntent) broadcast.cancel()
     }
 
-    suspend fun cancelAllRemindersForNote(noteId: Long) {
+    suspend fun cancelAllRemindersForNote(noteId: Long) = alarmLock.withLock {
         val reminders = reminderRepository.getByNoteId(noteId).first()
+        db.reminderDao.invalidateNoteAlarms(noteId)
         reminders.forEach { cancel(it.id, noteId) }
     }
 
     suspend fun rescheduleAll() {
+        if (nodus.selectedForStorage()) { reconcile(force=true); return }
         reminderRepository
             .getAll()
             .first()
@@ -110,7 +113,14 @@ class ReminderManager(
     /** Crash between OS action and ledger commit safely repeats the idempotent action. */
     suspend fun reconcile(force:Boolean=false)=alarmLock.withLock {
         check(!db.inTransaction())
-        val desired=reminderRepository.getAll().first().filter { noteRepository.getById(it.noteId).first()?.isDeleted==false }
+        val nodusSelected=nodus.selectedForStorage()
+        val rows=reminderRepository.getAll().first()
+        val now=java.time.Instant.now().epochSecond
+        val desired=rows.filter { noteRepository.getById(it.noteId).first()?.isDeleted==false && (!nodusSelected || it.date>now) }
+        if(nodusSelected) for(row in rows.filter { row -> desired.none { it.id==row.id } }) {
+            cancel(row.id,row.noteId)
+            db.reminderDao.removeAlarmState(row.id)
+        }
         val applied=db.reminderDao.alarmStates().associateBy { it.id }
         for(old in applied.values.filter { state -> desired.none { it.id==state.id } }) {
             cancel(old.id,old.noteId)
@@ -131,7 +141,10 @@ class ReminderManager(
         val reminder=reminderRepository.getById(reminderId).first() ?: return
         if(reminder.alarmFingerprint!=(expectedFingerprint ?: "")) return
         if(reminder.noteId!=noteId || (dueAt!=null && reminder.date!=dueAt) || (expectedName!=null && reminder.name!=expectedName)) return
-        if(db.reminderDao.consumeAlarm(reminderId,noteId,reminder.date,reminder.name,reminder.alarmFingerprint,java.time.Instant.now().epochSecond)!=1) return
+        val now=java.time.Instant.now().epochSecond
+        val consumed=if(nodus.selectedForStorage()) db.reminderDao.consumeAppliedAlarm(reminderId,noteId,reminder.date,reminder.name,reminder.alarmFingerprint,now)
+            else db.reminderDao.consumeAlarm(reminderId,noteId,reminder.date,reminder.name,reminder.alarmFingerprint,now)
+        if(consumed!=1) return
         cancel(reminderId,noteId)
         db.reminderDao.removeAlarmState(reminderId)
         var notificationTitle = reminder.name

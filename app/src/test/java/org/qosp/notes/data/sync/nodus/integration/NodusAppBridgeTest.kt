@@ -11,6 +11,7 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.qosp.notes.data.AppDatabase
 import org.qosp.notes.data.model.*
+import org.qosp.notes.data.model.NoteColor as LocalNoteColor
 import org.qosp.notes.data.model.Reminder
 import org.qosp.notes.data.repo.*
 import org.qosp.notes.data.sync.core.*
@@ -73,6 +74,214 @@ class NodusAppBridgeTest {
     }
     private fun reopen() {db.close();open()}
     @After fun close(){scope.cancel();db.close();directory.deleteRecursively()}
+
+    @Test fun editorPatchPreservesFieldsCommittedBetweenSubmissionAndApplication():Unit=runBlocking {
+        val firstBook=books.insert(Notebook("first"));val nextBook=books.insert(Notebook("next"))
+        val id=notes.insertNote(Note(title="initial",content="old raw\r\n  ",notebookId=firstBook,
+            creationDate=946684800,modifiedDate=946684801,isArchived=true,isPinned=true,isHidden=true,
+            isCompactPreview=true,screenAlwaysOn=true,color=LocalNoteColor.Purple,
+            taskList=listOf(NoteTask(7,"inactive",true)),attachments=listOf(Attachment(Attachment.Type.GENERIC,"content://synthetic/original","old","original.bin"))))
+        val submission=note(id)
+        val changed=submission.copy(isArchived=false,isPinned=false,isHidden=false,isMarkdownEnabled=false,
+            isCompactPreview=false,screenAlwaysOn=false,color=LocalNoteColor.Teal,notebookId=nextBook,
+            isDeleted=true,deletionDate=946684900,taskList=submission.taskList.map{it.copy(content="changed inactive")},
+            attachments=submission.attachments.map{it.copy(description="changed between submission and application")})
+        val locked=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>();val submitted=CompletableDeferred<Unit>()
+        val title=" \tnew e\u0301 🌲  ";val content="\uFEFFexact\r\n\t\r\nlast  "
+        coroutineScope {
+            val unrelated=async(Dispatchers.IO){bridge.mutate {db.noteDao.update(changed.toEntity());locked.complete(Unit);release.await()}}
+            try {
+                withTimeout(5000){locked.await()}
+                val patch=async(Dispatchers.IO){submitted.complete(Unit);notes.patchEditorText(id,title,content)}
+                withTimeout(5000){submitted.await()};release.complete(Unit)
+                unrelated.await();patch.await()
+            } finally {release.complete(Unit)}
+        }
+        val after=note(id)
+        val hex=db.openHelper.readableDatabase.query("SELECT hex(content) FROM notes WHERE id=$id").use{it.moveToFirst();it.getString(0)}
+        println("EDITOR_PATCH_BOM_DIAGNOSTIC expectedUtf8Bom=${content.startsWith('\uFEFF')} storedHex=$hex")
+        assertEquals(changed.copy(title=title,content=content,modifiedDate=after.modifiedDate),after)
+        assertNotEquals(submission.color,after.color);assertNotEquals(submission.notebookId,after.notebookId)
+        assertNotEquals(submission.taskList,after.taskList);assertNotEquals(submission.attachments,after.attachments)
+        assertEquals(after,graph().notes.single{it.id==id})
+        assertTrue(after.isDeleted);assertEquals(changed.attachments,after.attachments)
+        assertTrue(transport.sent.isEmpty() && transport.gets.isEmpty())
+        verify(exactly=0){actions.invoke(any(),any())}
+    }
+
+    @Test fun productionEditorPatchesPreserveExactBothFieldsTypesAndBytes():Unit=runBlocking {
+        assertEquals("UTF-8",db.noteDao.textEncoding())
+        val id=notes.insertNote(Note(title="anchor title",content="anchor body"))
+        val samples=listOf("\uFEFFe\u0301 🌲\r\n\t  ","\uFEFF\uFEFFmultiple","embedded\u0000tail","terminal\u0000","\u0000start","")
+        for(raw in samples) {
+            val beforeBody=note(id).content
+            notes.patchEditorText(id,title=raw)
+            assertEquals(raw,note(id).title);assertEquals(beforeBody,note(id).content)
+            notes.patchEditorText(id,content=raw)
+            val after=note(id);assertEquals(raw,after.title);assertEquals(raw,after.content)
+            val values=db.openHelper.readableDatabase.query("SELECT typeof(title),typeof(content),hex(title),hex(content) FROM notes WHERE id=$id").use{cursor->cursor.moveToFirst();(0..3).map{cursor.getString(it)}}
+            val hex=raw.toByteArray(Charsets.UTF_8).joinToString(""){"%02X".format(it.toInt() and 255)}
+            assertEquals(listOf("text","text",hex,hex),values)
+            assertEquals(after,graph().notes.single{it.id==id})
+        }
+        assertTrue(transport.sent.isEmpty() && transport.gets.isEmpty())
+    }
+
+    @Test fun malformedEditorUnicodeFailsBeforeEitherFieldOrCaptureChanges():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="unchanged title",content="unchanged body"))
+        val before=note(id);val captures=dao.captures("c");val generation=dao.integration()!!.generation
+        for(raw in listOf("\uD800","\uDC00","before\uD800after")) {
+            assertThrows(java.nio.charset.CharacterCodingException::class.java){runBlocking{notes.patchEditorText(id,title=raw,content="must not change")}}
+            assertThrows(java.nio.charset.CharacterCodingException::class.java){runBlocking{notes.patchEditorText(id,title="must not change",content=raw)}}
+            assertEquals(before,note(id));assertEquals(captures,dao.captures("c"));assertEquals(generation,dao.integration()!!.generation)
+        }
+    }
+
+    @Test fun unsupportedEncodingProductionPatchFailsClosedWithoutMutation():Unit=runBlocking {
+        val other=utf16RoomDatabase()
+        try {
+            val otherBridge=NodusAppBridge(other){config}
+            other.nodusDao.createConnection(NodusConnection("c",config.origin.toString(),"owner","device","epoch",realmId="realm-fixture"))
+            otherBridge.activate("c")
+            val repository=NoteRepositoryImpl(other.noteDao,other.idMappingDao,other.reminderDao,backend,mockk(relaxed=true),actions,SyncScope(scope),mockk(relaxed=true),otherBridge)
+            val id=other.noteDao.insert(Note(title="unchanged title",content="unchanged body").toEntity()) // Owned legacy-encoding fixture, not the guarded Nodus insert path.
+            val before=other.noteDao.getById(id).first();val captures=other.nodusDao.captures("c");val generation=other.nodusDao.integration()!!.generation
+            val failure=assertThrows(IllegalStateException::class.java){runBlocking{repository.patchEditorText(id,"\uFEFFnew","\uFEFFnew")}}
+            assertEquals("editor_database_encoding_unsupported",failure.message)
+            assertEquals("UTF-16le",other.noteDao.textEncoding());assertEquals(before,other.noteDao.getById(id).first())
+            assertEquals(captures,other.nodusDao.captures("c"));assertEquals(generation,other.nodusDao.integration()!!.generation)
+        } finally {other.close()}
+    }
+
+    @Test fun selectedNodusWholeRowInsertAndUpdatePreserveInitialBom():Unit=runBlocking {
+        val raw="\uFEFFbaseline e\u0301 🌲\r\n  "
+        val id=notes.insertNote(Note(title=raw,content=raw))
+        assertEquals(raw,note(id).title);assertEquals(raw,note(id).content)
+        notes.updateNotes(note(id).copy(title=raw,content=raw))
+        assertEquals(raw,note(id).title);assertEquals(raw,note(id).content)
+        println("NODUS_STORAGE_PRESERVATION selected whole-row repository insert/update retain original BOM")
+    }
+
+    @Test fun stringAndUtf8BlobBindingMatrixCharacterizesBothTextFields():Unit=runBlocking {
+        val encoding=db.openHelper.readableDatabase.query("PRAGMA encoding").use{it.moveToFirst();it.getString(0)}
+        assertEquals("UTF-8",encoding)
+        val id=notes.insertNote(Note(title="anchor title",content="anchor body"))
+        val samples=listOf<String?>("\uFEFFe\u0301 🌲\r\n\t  ","\uFEFF\uFEFFmultiple","embedded\u0000tail","terminal\u0000","",null)
+        fun stored():List<String> = db.openHelper.readableDatabase.query("SELECT typeof(title),typeof(content),hex(title),hex(content) FROM notes WHERE id=$id").use{cursor->cursor.moveToFirst();(0..3).map{cursor.getString(it)}}
+        for((index,raw)in samples.withIndex()) {
+            db.openHelper.writableDatabase.execSQL("UPDATE notes SET title='anchor title',content='anchor body' WHERE id=$id")
+            db.openHelper.writableDatabase.execSQL("UPDATE notes SET title=COALESCE(?,title),content=COALESCE(?,content) WHERE id=?",arrayOf<Any?>(raw,raw,id))
+            val string=stored();val stringRead=note(id)
+            val expectedString=raw?.let{if(it.startsWith('\uFEFF'))it.substring(1)else it}
+            assertEquals(expectedString ?: "anchor title",stringRead.title);assertEquals(expectedString ?: "anchor body",stringRead.content)
+            db.openHelper.writableDatabase.execSQL("UPDATE notes SET title='anchor title',content='anchor body' WHERE id=$id")
+            val bytes=raw?.let{org.qosp.notes.data.export.SourceExports.utf8(it)}
+            db.openHelper.writableDatabase.execSQL("UPDATE notes SET title=COALESCE(CAST(? AS TEXT),title),content=COALESCE(CAST(? AS TEXT),content) WHERE id=?",arrayOf(bytes,bytes,id))
+            val blob=stored();val after=note(id)
+            assertEquals(raw ?: "anchor title",after.title);assertEquals(raw ?: "anchor body",after.content)
+            assertEquals(listOf("text","text"),blob.take(2))
+            if(bytes!=null){val hex=bytes.joinToString(""){"%02X".format(it.toInt() and 255)};assertEquals(hex,blob[2]);assertEquals(hex,blob[3])}
+            println("EDITOR_BINDING_MATRIX case=$index encoding=$encoding string=$string utf8BlobCast=$blob")
+        }
+        for(raw in listOf("\uD800","\uDC00","before\uD800after")) {
+            val before=note(id)
+            assertThrows(java.nio.charset.CharacterCodingException::class.java){org.qosp.notes.data.export.SourceExports.utf8(raw)}
+            assertEquals(before,note(id))
+        }
+    }
+
+    private fun utf16RoomDatabase():AppDatabase {
+        val path=File(directory,"utf16-binding.db")
+        // Default Android locale setup creates android_metadata before callers can choose
+        // encoding. Disable only that setup for this disposable alternate-encoding fixture.
+        android.database.sqlite.SQLiteDatabase.openDatabase(path.path,null,
+            android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{sql->
+            sql.execSQL("PRAGMA encoding='UTF-16le'");sql.execSQL("CREATE TABLE encoding_probe (id INTEGER)")
+        }
+        return Room.databaseBuilder(RuntimeEnvironment.getApplication(),AppDatabase::class.java,path.path).allowMainThreadQueries().build()
+    }
+    @Test fun nonUtf8RoomDatabaseCannotInterpretUtf8BlobAsTextSafely():Unit=runBlocking {
+        val other=utf16RoomDatabase()
+        try {
+            val encoding=other.openHelper.readableDatabase.query("PRAGMA encoding").use{it.moveToFirst();it.getString(0)}
+            assertEquals("UTF-16le",encoding)
+            val id=other.noteDao.insert(Note(title="anchor",content="anchor").toEntity())
+            val raw="\uFEFFe\u0301 🌲\u0000tail"
+            other.openHelper.writableDatabase.execSQL("UPDATE notes SET title=CAST(? AS TEXT),content=CAST(? AS TEXT) WHERE id=?",arrayOf(raw.toByteArray(Charsets.UTF_8),raw.toByteArray(Charsets.UTF_8),id))
+            val after=other.noteDao.getById(id).first()!!
+            assertNotEquals(raw,after.title);assertNotEquals(raw,after.content)
+            val values=other.openHelper.readableDatabase.query("SELECT typeof(content),hex(content) FROM notes WHERE id=$id").use{it.moveToFirst();listOf(it.getString(0),it.getString(1))}
+            println("EDITOR_BINDING_NON_UTF8 encoding=$encoding typedHex=$values; UTF8 cast is NOT safe without an encoding gate")
+        } finally {other.close()}
+    }
+
+    @Test fun utf8BlobCastPreservesLeadingBomAtTheSQLiteBindingBoundary():Unit=runBlocking {
+        val raw="\uFEFFe\u0301\r\n\t\u0000tail  "
+        val id=notes.insertNote(Note(title="binding diagnostic"))
+        // Diagnostic on an owned disposable DB only, not a production bypass of capture.
+        db.openHelper.writableDatabase.execSQL("UPDATE notes SET content=CAST(? AS TEXT) WHERE id=?",arrayOf(raw.toByteArray(Charsets.UTF_8),id))
+        val hex=db.openHelper.readableDatabase.query("SELECT hex(content) FROM notes WHERE id=$id").use{it.moveToFirst();it.getString(0)}
+        assertEquals(raw.toByteArray(Charsets.UTF_8).joinToString(""){"%02X".format(it.toInt() and 255)},hex)
+        assertEquals(raw,note(id).content)
+    }
+
+    @Test fun editorPatchAndCaptureRollbackTogetherOnCaptureInsertFailure():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="before",content="unchanged"))
+        dao.updateCapture(dao.latestCapture("c")!!.copy(state="COMPILING")) // Force a new capture INSERT.
+        val before=note(id);val captures=dao.captures("c");val generation=dao.integration()!!.generation
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_editor_capture BEFORE INSERT ON nodus_captures BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
+        try {assertThrows(Exception::class.java){runBlocking{notes.patchEditorText(id,"new title","new body")}}}
+        finally {db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_editor_capture")}
+        assertEquals(before,note(id));assertEquals(captures,dao.captures("c"));assertEquals(generation,dao.integration()!!.generation)
+    }
+
+    @Test fun pausedEditorPatchStaysLocalUntilExplicitActivationAndKeepsFrozenWork():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="before",content="raw"));compile()
+        val frozen=dao.operations("c").associate{it.operationId to requireNotNull(it.body).copyOf()}
+        assertTrue(frozen.isNotEmpty());bridge.deactivate()
+        val captures=dao.captures("c");val checkpoint=dao.connection("c")!!.inactiveGraph
+        notes.patchEditorText(id," local title  ","paused\r\n\t ")
+        assertEquals(captures,dao.captures("c"));assertEquals(checkpoint,dao.connection("c")!!.inactiveGraph)
+        assertEquals(" local title  ",note(id).title);assertEquals("paused\r\n\t ",note(id).content)
+        bridge.activate("c")
+        assertEquals(note(id),graph().notes.single{it.id==id})
+        for(op in dao.operations("c"))assertArrayEquals(frozen.getValue(op.operationId),op.body)
+        assertTrue(transport.sent.isEmpty() && transport.gets.isEmpty())
+    }
+
+    @Test fun privateEditorPatchNeverAllocatesSharedWork():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="private",isLocalOnly=true));compile()
+        notes.patchEditorText(id," private raw  ","body\r\n\t ");compile()
+        assertEquals(" private raw  ",note(id).title);assertEquals("body\r\n\t ",note(id).content)
+        assertTrue(note(id).isLocalOnly);assertEquals("PRIVATE",dao.latestCapture("c")!!.state)
+        assertTrue(dao.mappings("c").isEmpty());assertTrue(dao.operations("c").isEmpty());assertTrue(transport.sent.isEmpty())
+    }
+
+    @Test fun editorPatchRequiresFieldsAndExistingRowButAllowsEmptyValues():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="before",content="before",creationDate=946684800))
+        val captures=dao.captures("c");val generation=dao.integration()!!.generation
+        assertThrows(IllegalArgumentException::class.java){runBlocking{notes.patchEditorText(id)}}
+        assertThrows(IllegalStateException::class.java){runBlocking{notes.patchEditorText(id+1000,content="must not insert")}}
+        assertEquals(captures,dao.captures("c"));assertEquals(generation,dao.integration()!!.generation)
+        notes.patchEditorText(id,title="");assertEquals("",note(id).title);assertEquals("before",note(id).content)
+        notes.patchEditorText(id,content="");assertEquals("",note(id).content);assertEquals(946684800L,note(id).creationDate)
+        notes.deleteNotes(note(id))
+        val retained=dao.captures("c");val removedGeneration=dao.integration()!!.generation
+        assertThrows(IllegalStateException::class.java){runBlocking{notes.patchEditorText(id,title="must not revive")}}
+        assertNull(db.noteDao.getById(id).first());assertEquals(retained,dao.captures("c"));assertEquals(removedGeneration,dao.integration()!!.generation)
+    }
+
+    @Test fun independentConcurrentEditorPatchesPreserveBothFieldsInRealRoom():Unit=runBlocking {
+        val id=notes.insertNote(Note(title="old",content="old",color=LocalNoteColor.Red))
+        coroutineScope {
+            val title=async(Dispatchers.IO){notes.patchEditorText(id,title="title raw  ")}
+            val body=async(Dispatchers.IO){notes.patchEditorText(id,content="body\r\n\t ")}
+            title.await();body.await()
+        }
+        assertEquals("title raw  ",note(id).title);assertEquals("body\r\n\t ",note(id).content)
+        assertEquals(LocalNoteColor.Red,note(id).color);assertEquals(note(id),graph().notes.single{it.id==id})
+        assertTrue(transport.sent.isEmpty() && transport.gets.isEmpty())
+    }
 
     @Test fun inactiveAndRestoredIdentityNeverCaptureOrActivateImplicitly():Unit=runBlocking {
         bridge.deactivate()
@@ -161,10 +370,12 @@ class NodusAppBridgeTest {
         assertThrows(IllegalStateException::class.java) { runBlocking { bridge.mutate { db.noteDao.insert(Note(title="rollback").toEntity());error("rollback") } } }
         assertTrue(notes.getAll().first().isEmpty());assertTrue(dao.captures("c").isEmpty())
         val id=notes.insertNote(Note(title="wire invalid",taskList=(0..1000).map{NoteTask(it.toLong(),"task",false)}))
+        val plannedRoot=requireNotNull(dao.mappingByLocalRow("c",NodusResourceType.NOTE,id))
         compile()
         assertEquals(1001,note(id).taskList.size)
         assertEquals("BLOCKED",dao.latestCapture("c")!!.state)
-        assertTrue(dao.mappings("c").isEmpty())
+        assertEquals(listOf(plannedRoot),dao.mappings("c")) // Identity reservation is not a compiled request.
+        assertTrue(dao.operations("c").isEmpty());assertTrue(drafts().isEmpty())
         assertTrue(transport.sent.isEmpty())
     }
 
@@ -235,7 +446,9 @@ class NodusAppBridgeTest {
         val first=service().run(1,4)
         assertEquals(3000L,first.retryAtMillis)
         val stored=dao.integration()!!
-        assertTrue(stored.operationRow>0)
+        val frozen=transport.sent.single()
+        assertTrue(stored.intentEnded && !stored.operationEnded)
+        assertEquals(0L,stored.operationRow) // Before the first timed candidate, not after it.
         assertEquals(3000L,stored.retryAtMillis)
         bridge.activate("c");assertEquals(stored,dao.integration())
         assertEquals(androidx.work.ListenableWorker.Result.retry(),first.workerResult())
@@ -252,6 +465,10 @@ class NodusAppBridgeTest {
             reopen()
         }
         assertEquals(8,transport.sent.map{it.operationId}.distinct().size)
+        assertEquals(frozen.operationId,transport.sent[1].operationId)
+        assertEquals(frozen.requestId,transport.sent[1].requestId)
+        assertEquals(frozen.credentialEpoch,transport.sent[1].credentialEpoch)
+        assertArrayEquals(frozen.body,transport.sent[1].body)
         assertTrue(dao.pendingOperations("c",100).isEmpty())
         assertEquals(androidx.work.ListenableWorker.Result.success(),NodusExecution(false).workerResult())
     }
@@ -433,7 +650,7 @@ class NodusAppBridgeTest {
         }
         val binary=object:NodusBinaryTransport {
             override suspend fun upload(configuration:NodusConfiguration,operation:NodusOutbox,source:File):NodusHttpResult=error("no upload")
-            override suspend fun download(configuration:NodusConfiguration,blobId:String):NodusDownload {downloads++;return NodusDownload(200,"3","application/octet-stream","attachment",null,ByteArrayInputStream(payload))}
+            override suspend fun download(configuration:NodusConfiguration,blobId:String):NodusDownload {downloads++;return NodusDownload(200,"3","application/octet-stream","attachment",null,ByteArrayInputStream(payload),sha256=hash)}
         }
         fun service()=NodusSyncService(db,bridge,{config},bytes,http,binary,{error("no source")})
         var result=service().run();assertTrue(result.pending)
@@ -619,7 +836,7 @@ class NodusAppBridgeTest {
     @Test fun workerProjectionReconcilesAlarmsAndRestartRecoversBeforeStaleDelivery():Unit=runBlocking {
         val context=RuntimeEnvironment.getApplication() as android.content.Context
         val alarms=org.robolectric.Shadows.shadowOf(context.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager)
-        fun manager()=org.qosp.notes.ui.reminders.ReminderManager(context,reminders,notes,db)
+        fun manager()=org.qosp.notes.ui.reminders.ReminderManager(context,reminders,notes,db,bridge)
         val future=java.time.Instant.now().epochSecond+3600
         var remote=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="alarm-note",revision="2",state=NoteState.LIVE,trashedAt=null,sourceTrashedAt=null,items=emptyList(),attachments=emptyList(),tagIds=emptyList(),notebookId=null,
             reminders=listOf(V2Reminder("alarm","remote",java.time.Instant.ofEpochSecond(future).toString(),false)),primaryReminderId="alarm")

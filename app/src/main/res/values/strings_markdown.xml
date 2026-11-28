@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fork-owned English UI; no translations or global lint suppression are introduced. -->
+    <string name="markdown_footnotes" translatable="false">Footnotes</string>
+    <string name="markdown_footnote_reference" translatable="false">Footnote %1$d</string>
+    <string name="markdown_footnote_backlink" translatable="false">Back to footnote %1$d, reference %2$d</string>
+</resources>

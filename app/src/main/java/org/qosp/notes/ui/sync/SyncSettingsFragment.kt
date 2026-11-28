@@ -232,21 +232,17 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
             }
             if(state.showConflicts) {
                 nodus.consumeConflictList()
-                if(state.conflicts.isEmpty()) MaterialAlertDialogBuilder(requireContext()).setMessage(R.string.nodus_no_conflicts).setPositiveButton(android.R.string.ok,null).show()
+                if(state.conflicts.isEmpty()) MaterialAlertDialogBuilder(requireContext())
+                    .setMessage(if(current.conflicted>0 || current.conflictsLoading)R.string.nodus_conflicts_loading else R.string.nodus_no_conflicts)
+                    .setPositiveButton(android.R.string.ok,null).show()
                 else MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.nodus_conflicts)
-                    .setItems(state.conflicts.map{ it.title }.toTypedArray()){_,index->
+                    .setItems(state.conflicts.map { conflict ->
+                        listOfNotNull(conflict.title,conflict.proposed?.take(120)).joinToString("\n")
+                    }.toTypedArray()){_,index->
                         val conflict=state.conflicts[index]
-                        val details=buildString {
-                            append(conflict.description)
-                            conflict.proposed?.let { append("\n\n");append(getString(R.string.nodus_conflict_proposed));append("\n");append(it) }
-                            conflict.current?.let { append("\n\n");append(getString(R.string.nodus_conflict_current));append("\n");append(it) }
-                        }
-                        val dialog=MaterialAlertDialogBuilder(requireContext()).setTitle(conflict.title).setMessage(details).setNeutralButton(android.R.string.cancel,null)
-                        if(conflict.state=="pending" && current.active) {
-                            if(!conflict.historical) dialog.setPositiveButton(R.string.nodus_apply){_,_->confirm(R.string.nodus_apply_warning){nodus.resolve(conflict.id,true)}}
-                            dialog.setNegativeButton(R.string.nodus_discard){_,_->confirm(R.string.nodus_discard_warning){nodus.resolve(conflict.id,false)}}
-                        }
-                        dialog.show()
+                        buildNodusConflictDialog(requireContext(),conflict,current.active) { apply ->
+                            confirm(if(apply)R.string.nodus_apply_warning else R.string.nodus_discard_warning){nodus.resolve(conflict.id,apply)}
+                        }.show()
                     }.show()
             }
         }

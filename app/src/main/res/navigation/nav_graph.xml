@@ -10,6 +10,9 @@
             android:id="@+id/fragment_main"
             android:name="org.qosp.notes.ui.main.MainFragment"
             android:layout="@layout/fragment_main">
+        <argument android:name="remindersOnly" app:argType="boolean" android:defaultValue="false"/>
+        <argument android:name="tagId" app:argType="long" android:defaultValue="0L"/>
+        <argument android:name="labelName" app:argType="string" android:defaultValue=""/>
         <action
                 android:id="@+id/action_main_to_editor"
                 app:destination="@id/fragment_editor"/>
@@ -141,6 +144,11 @@
                 android:id="@+id/action_search_to_editor"
                 app:destination="@id/fragment_editor"/>
     </fragment>
+
+    <fragment
+        android:id="@+id/fragment_nodus_conflicts"
+        android:name="org.qosp.notes.ui.sync.NodusConflictsFragment"
+        android:layout="@layout/fragment_nodus_conflicts"/>
 
     <fragment
         android:id="@+id/fragment_sync_settings"

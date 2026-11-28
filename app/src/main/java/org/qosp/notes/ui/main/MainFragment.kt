@@ -22,6 +22,7 @@ import com.google.android.material.appbar.AppBarLayout
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.qosp.notes.R
+import org.qosp.notes.ui.MainActivity
 import org.qosp.notes.data.model.Attachment
 import org.qosp.notes.databinding.FragmentMainBinding
 import org.qosp.notes.databinding.LayoutNoteBinding
@@ -36,6 +37,7 @@ import org.qosp.notes.ui.utils.ChooseFilesContract
 import org.qosp.notes.ui.utils.TakePictureContract
 import org.qosp.notes.ui.utils.navigateSafely
 import org.qosp.notes.ui.utils.viewBinding
+import org.qosp.notes.ui.utils.views.BottomSheet
 
 open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
     private val binding by viewBinding(FragmentMainBinding::bind)
@@ -55,7 +57,7 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
 
         goToEditor(
             attachments = attachments,
-            sharedElement = binding.fabCreateNote
+            sharedElement = binding.quickComposer
         )
     }
 
@@ -65,7 +67,7 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         activityModel.tempPhotoUri?.toString()?.let { path ->
             goToEditor(
                 attachments = listOf(Attachment(Attachment.Type.IMAGE, path = path)),
-                sharedElement = binding.fabCreateNote
+                sharedElement = binding.quickComposer
             )
         }
         activityModel.tempPhotoUri = null
@@ -76,9 +78,9 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
     override val swipeRefreshLayout: SwipeRefreshLayout
         get() = binding.layoutSwipeRefresh
     override val snackbarLayout: View
-        get() = binding.fabCreateNote
+        get() = binding.root
     override val snackbarAnchor: View
-        get() = binding.fabCreateNote
+        get() = binding.quickComposer
     override val emptyIndicator: View
         get() = binding.indicatorNotesEmpty
     override val appBarLayout: AppBarLayout
@@ -86,22 +88,41 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
     override val toolbar: Toolbar
         get() = binding.layoutAppBar.toolbar
     override val toolbarTitle: String
-        get() = getString(R.string.nav_notes)
+        get() = when {
+            arguments?.getBoolean("remindersOnly") == true -> getString(R.string.nodus_nav_reminders)
+            (arguments?.getLong("tagId") ?: 0L) > 0L -> arguments?.getString("labelName").orEmpty()
+            else -> getString(R.string.nodus_nav_all_notes)
+        }
     override val secondaryToolbar: Toolbar
         get() = binding.layoutAppBar.toolbarSelection
     override val secondaryToolbarMenuRes: Int = R.menu.main_selected_notes
 
+    override fun setupToolbar() {
+        super.setupToolbar()
+        (activity as MainActivity).supportActionBar?.setDisplayShowTitleEnabled(false)
+        binding.layoutAppBar.boardHeading.text = toolbarTitle
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        model.initialize(notebookId)
+        model.initialize(notebookId, arguments?.getBoolean("remindersOnly") == true,
+            arguments?.getLong("tagId")?.takeIf { it > 0L })
 
-        setupFab()
-        setupBottomAppBar()
+        binding.emptyNotesMessage.setText(when {
+            arguments?.getBoolean("remindersOnly") == true -> R.string.nodus_reminders_empty
+            (arguments?.getLong("tagId") ?: 0L) > 0L -> R.string.nodus_label_notes_empty
+            else -> R.string.nodus_board_empty
+        })
+        binding.layoutAppBar.boardSearch.setOnClickListener { findNavController().navigateSafely(actionToSearch()) }
+        ViewCompat.setTransitionName(binding.quickComposer, "editor_quick_create")
+        binding.quickNote.setOnClickListener { goToEditor(sharedElement = binding.quickComposer) }
+        binding.quickChecklist.setOnClickListener { goToEditor(isList = true, sharedElement = binding.quickComposer) }
+        binding.quickCapture.setOnClickListener { showCaptureMenu() }
         setFragmentResultListener(RECORD_CODE) { s, bundle ->
             val attachment = bundle.getParcelable<Attachment>(RECORDED_ATTACHMENT) ?: return@setFragmentResultListener
             goToEditor(
                 attachments = listOf(attachment),
-                sharedElement = binding.fabCreateNote
+                sharedElement = binding.quickComposer
             )
         }
     }
@@ -111,6 +132,7 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         super.onCreateOptionsMenu(menu, inflater)
         inflater.inflate(R.menu.main_top, menu)
         mainMenu = menu
+        menu.findItem(R.id.action_search)?.isVisible = false
         setHiddenNotesItemActionText()
         setLayoutChangeActionIcon()
         selectSortMethodItem()
@@ -153,7 +175,7 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
     }
 
     override fun onNoteLongClick(noteId: Long, position: Int, viewBinding: LayoutNoteBinding): Boolean {
-        showMenuForNote(position)
+        toggleNoteSelected(noteId)
         return true
     }
 
@@ -161,8 +183,9 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         super.onSelectionChanged(selectedIds)
 
         val inSelectionMode = selectedIds.isNotEmpty()
-        binding.bottomAppBar.isVisible = !inSelectionMode
-        binding.fabCreateNote.isVisible = !inSelectionMode
+        binding.quickComposer.isVisible = !inSelectionMode
+        binding.layoutAppBar.searchContainer.isVisible = !inSelectionMode
+        binding.layoutAppBar.boardHeading.isVisible = !inSelectionMode
     }
 
     override fun onLayoutModeChanged() {
@@ -185,14 +208,15 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         applyNavToEditorAnimation(fromPosition)
         when (noteId) {
             null -> {
+                val transitionName = ViewCompat.getTransitionName(sharedElement) ?: "editor_create"
                 findNavController().navigateSafely(
                     actionToEditor(
-                        transitionName = "editor_create",
+                        transitionName = transitionName,
                         noteId = 0L,
                         attachments = attachments,
                         isList = isList
                     ),
-                    FragmentNavigatorExtras(sharedElement to "editor_create")
+                    FragmentNavigatorExtras(sharedElement to transitionName)
                 )
             }
             else -> {
@@ -204,15 +228,11 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         }
     }
 
-    private fun setupFab() {
-        ViewCompat.setTransitionName(binding.fabCreateNote, "editor_create")
-        binding.fabCreateNote.setOnClickListener { goToEditor(sharedElement = binding.fabCreateNote) }
-    }
-
     private fun setLayoutChangeActionIcon() {
         mainMenu?.findItem(R.id.action_layout_mode)?.apply {
             isVisible = true
             setIcon(if (data.layoutMode == LayoutMode.GRID) R.drawable.ic_list else R.drawable.ic_grid)
+            setTitle(if (data.layoutMode == LayoutMode.GRID) R.string.nodus_show_list else R.string.nodus_show_grid)
         }
     }
 
@@ -229,35 +249,23 @@ open class MainFragment : AbstractNotesFragment(R.layout.fragment_main) {
         )?.isChecked = true
     }
 
-    private fun setupBottomAppBar() {
-        binding.bottomAppBar.setOnMenuItemClickListener { it ->
-            when (it.itemId) {
-                R.id.action_create_list -> {
-                    goToEditor(
-                        isList = true,
-                        sharedElement = binding.fabCreateNote
-                    )
-                    true
-                }
-                R.id.action_record_audio -> {
-                    clearFragmentResult(RECORD_CODE)
-                    RecordAudioDialog().show(parentFragmentManager, null)
-                    true
-                }
-                R.id.action_attach_file -> {
-                    chooseFileLauncher.launch(null)
-                    true
-                }
-                R.id.action_take_photo -> {
-                    lifecycleScope.launch {
-                        runCatching {
-                            takePhotoLauncher.launch(activityModel.createImageFile())
-                        }.getOrElse { Log.e(TAG, "Cannot launch camera app", it) }
-                    }
-                    true
-                }
-                else -> false
-            }
+    private fun showCaptureMenu() {
+        BottomSheet.show(getString(R.string.nodus_quick_capture), parentFragmentManager) {
+            action(R.string.action_attach_files, R.drawable.ic_file) { chooseFileLauncher.launch(null) }
+            action(R.string.action_take_photo, R.drawable.ic_camera) { launchCamera() }
+            action(R.string.action_record_audio, R.drawable.ic_microphone) { recordAudio() }
+        }
+    }
+
+    private fun recordAudio() {
+        clearFragmentResult(RECORD_CODE)
+        RecordAudioDialog().show(parentFragmentManager, null)
+    }
+
+    private fun launchCamera() {
+        lifecycleScope.launch {
+            runCatching { takePhotoLauncher.launch(activityModel.createImageFile()) }
+                .getOrElse { Log.e(TAG, "Cannot launch camera app", it) }
         }
     }
 }

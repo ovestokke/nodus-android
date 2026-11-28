@@ -1,68 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <group
-            android:id="@+id/section_notes"
-            android:checkableBehavior="single">
-        <item
-                android:id="@+id/fragment_main"
-                android:icon="@drawable/ic_notes"
-                android:title="@string/nav_all_notes"
-                android:orderInCategory="0"/>
-        <item
-                android:id="@+id/fragment_archive"
-                android:icon="@drawable/ic_archive"
-                android:title="@string/nav_archive"
-                android:orderInCategory="0"/>
-        <item
-                android:id="@+id/fragment_deleted"
-                android:icon="@drawable/ic_bin"
-                android:title="@string/nav_deleted"
-                android:orderInCategory="0"/>
+    <group android:id="@+id/section_notes" android:checkableBehavior="single">
+        <item android:id="@+id/fragment_main" android:icon="@drawable/ic_notes"
+                android:title="@string/nodus_nav_all_notes" android:orderInCategory="0"/>
+        <item android:id="@+id/nav_reminders" android:icon="@drawable/ic_bell"
+                android:title="@string/nodus_nav_reminders" android:orderInCategory="0"/>
     </group>
-
-    <item
-            android:id="@+id/menu_notebooks"
-            android:title="@string/nav_notebooks"
-            android:orderInCategory="1">
+    <group android:id="@+id/section_organization" android:checkableBehavior="single">
+        <item android:id="@+id/fragment_manage_notebooks" android:icon="@drawable/ic_notebook"
+                android:title="@string/nav_notebooks" android:orderInCategory="1"/>
+        <item android:id="@+id/fragment_tags" android:icon="@drawable/ic_tag"
+                android:title="@string/nodus_nav_labels" android:orderInCategory="1"/>
+    </group>
+    <item android:id="@+id/menu_notebooks" android:title="@string/nav_your_notebooks"
+            android:orderInCategory="2" android:visible="false">
         <menu>
-            <group
-                    android:id="@+id/section_notebooks"
-                    android:checkableBehavior="single">
-                <item
-                        android:id="@+id/fragment_manage_notebooks"
-                        android:icon="@drawable/ic_manage_notebooks"
-                        android:title="@string/nav_your_notebooks"/>
-                <item
-                        android:id="@+id/nav_default_notebook"
-                        android:icon="@drawable/ic_notebook"
-                        android:title="@string/default_notebook"
-                        android:visible="false"/>
+            <group android:id="@+id/section_notebooks" android:checkableBehavior="single">
+                <item android:id="@+id/nav_default_notebook" android:icon="@drawable/ic_notebook"
+                        android:title="@string/default_notebook" android:visible="false"/>
             </group>
         </menu>
     </item>
-
-    <group
-            android:id="@+id/section_tags"
-            android:checkableBehavior="single">
-        <item
-                android:icon="@drawable/ic_tag"
-                android:id="@+id/fragment_tags"
-                android:title="@string/nav_tags"
-                android:orderInCategory="2"/>
+    <group android:id="@+id/section_lifecycle" android:checkableBehavior="single">
+        <item android:id="@+id/fragment_archive" android:icon="@drawable/ic_archive"
+                android:title="@string/nav_archive" android:orderInCategory="3"/>
+        <item android:id="@+id/fragment_deleted" android:icon="@drawable/ic_bin"
+                android:title="@string/nodus_nav_trash" android:orderInCategory="3"/>
+        <item android:id="@+id/fragment_nodus_conflicts" android:icon="@drawable/ic_sync"
+                android:title="@string/nodus_nav_conflicts" android:orderInCategory="3" android:visible="false"/>
     </group>
-
-    <group
-            android:id="@+id/section_settings"
-            android:checkableBehavior="single">
-        <item
-                android:id="@+id/fragment_settings"
-                android:icon="@drawable/ic_settings"
-                android:title="@string/nav_settings"
-                android:orderInCategory="3"/>
-        <item
-                android:id="@+id/fragment_about"
-                android:icon="@drawable/ic_about"
-                android:title="@string/nav_about"
-                android:orderInCategory="3"/>
+    <group android:id="@+id/section_settings" android:checkableBehavior="single">
+        <item android:id="@+id/fragment_settings" android:icon="@drawable/ic_settings"
+                android:title="@string/nav_settings" android:orderInCategory="4"/>
+        <item android:id="@+id/fragment_about" android:icon="@drawable/ic_about"
+                android:title="@string/nav_about" android:orderInCategory="4"/>
     </group>
 </menu>

@@ -11,6 +11,7 @@ import org.qosp.notes.databinding.LayoutNoteBinding
 class NoteRecyclerAdapter(
     var listener: NoteRecyclerListener?,
     private val markwon: Markwon,
+    private val noteMarkwon: (Note) -> Markwon = { markwon },
 ) : ExtendedListAdapter<Note, NoteViewHolder>(DiffCallback()) {
 
     private var allItems = listOf<Note>()
@@ -40,6 +41,7 @@ class NoteRecyclerAdapter(
             markwon = markwon,
             tasksViewPool = tasksViewPool,
             attachmentsViewPool = attachmentsViewPool,
+            noteMarkwon = noteMarkwon,
         )
     }
 

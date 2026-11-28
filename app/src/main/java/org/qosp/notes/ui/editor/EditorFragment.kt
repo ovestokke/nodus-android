@@ -23,6 +23,22 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.TextView
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withContext
+import android.widget.Toast
+import org.qosp.notes.data.sync.nodus.integration.NodusLocalAsset
+import org.qosp.notes.data.sync.nodus.integration.NodusController
+import org.qosp.notes.data.sync.nodus.integration.NodusStatus
+import org.qosp.notes.data.sync.nodus.integration.NodusLocalAssets
+import org.qosp.notes.data.sync.nodus.integration.NodusMarkdownAttachments
+import org.qosp.notes.data.sync.nodus.integration.NodusSourceRange
+import org.qosp.notes.data.sync.nodus.integration.NodusMarkdownAttachment
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import org.qosp.notes.ui.editor.markdown.NoteMarkdownRenderer
 import androidx.annotation.ColorInt
 import androidx.appcompat.widget.Toolbar
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -36,7 +52,10 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doOnTextChanged
 import androidx.fragment.app.clearFragmentResult
 import androidx.fragment.app.setFragmentResultListener
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavBackStackEntry
+import androidx.lifecycle.LifecycleOwner
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -56,11 +75,22 @@ import io.noties.markwon.Markwon
 import io.noties.markwon.editor.MarkwonEditor
 import io.noties.markwon.editor.MarkwonEditorTextWatcher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import org.commonmark.node.Code
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.qosp.notes.R
+import org.qosp.notes.data.export.SourceExports
+import org.qosp.notes.data.export.SourceExportInput
+import org.qosp.notes.data.export.SourceExportSession
+import org.qosp.notes.data.export.SourceExportOutcome
+import org.qosp.notes.data.export.SourceProvenance
 import org.qosp.notes.data.model.Attachment
 import org.qosp.notes.data.model.Note
 import org.qosp.notes.data.model.NoteColor
@@ -69,6 +99,8 @@ import org.qosp.notes.databinding.FragmentEditorBinding
 import org.qosp.notes.databinding.LayoutAttachmentBinding
 import org.qosp.notes.preferences.DefaultEditorMode
 import org.qosp.notes.ui.attachments.dialog.EditAttachmentDialog
+import org.qosp.notes.ui.attachments.dialog.NodusAttachmentEditDialog
+import org.qosp.notes.ui.attachments.dialog.NodusAttachmentDraftsDialog
 import org.qosp.notes.ui.attachments.fromUri
 import org.qosp.notes.ui.attachments.recycler.AttachmentRecyclerListener
 import org.qosp.notes.ui.attachments.recycler.AttachmentsAdapter
@@ -77,6 +109,13 @@ import org.qosp.notes.ui.attachments.uri
 import org.qosp.notes.ui.common.BaseDialog
 import org.qosp.notes.ui.common.BaseFragment
 import org.qosp.notes.ui.common.showMoveToNotebookDialog
+import org.qosp.notes.ui.common.showPermanentDeleteDialog
+import org.qosp.notes.ui.common.requestNoteLifecycleAction
+import org.qosp.notes.ui.common.requestNoteArchiveAction
+import org.qosp.notes.ui.common.requestNoteVisibilityAction
+import org.qosp.notes.ui.common.requestNotePinAction
+import org.qosp.notes.ui.common.requestNoteMarkdownAction
+import org.qosp.notes.ui.common.requestNoteScreenAlwaysOnAction
 import org.qosp.notes.ui.editor.dialog.InsertHyperlinkDialog
 import org.qosp.notes.ui.editor.dialog.InsertImageDialog
 import org.qosp.notes.ui.editor.dialog.InsertTableDialog
@@ -99,6 +138,7 @@ import org.qosp.notes.ui.utils.dp
 import org.qosp.notes.ui.utils.getDimensionAttribute
 import org.qosp.notes.ui.utils.getDrawableCompat
 import org.qosp.notes.ui.utils.hideKeyboard
+import org.qosp.notes.ui.utils.handleEditorNextAction
 import org.qosp.notes.ui.utils.liftAppBarOnScroll
 import org.qosp.notes.ui.utils.navigateSafely
 import org.qosp.notes.ui.utils.requestFocusAndKeyboard
@@ -109,12 +149,24 @@ import org.qosp.notes.ui.utils.shareNote
 import org.qosp.notes.ui.utils.setHttpLinkText
 import org.qosp.notes.ui.utils.viewBinding
 import org.qosp.notes.ui.utils.views.BottomSheet
-import org.qosp.notes.ui.widget.WidgetUpdateHelper
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
+
+/** Finish the currently visible composing text; future/native IME delivery remains a separate boundary. */
+internal fun finishLocalEditorInput(view: View?) {
+    view?.onCreateInputConnection(EditorInfo())?.finishComposingText()
+    view?.clearFocus()
+    view?.hideKeyboard()
+}
+
+internal fun isEditorBackOriginCurrent(
+    originView: View, originOwner: LifecycleOwner, originEntry: NavBackStackEntry?,
+    currentView: View?, currentOwner: LifecycleOwner?, currentEntry: NavBackStackEntry?,
+): Boolean = originEntry != null && originView === currentView && originOwner === currentOwner && originEntry === currentEntry
 
 private typealias Data = EditorViewModel.Data
 
@@ -128,6 +180,8 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     private var contentHasFocus: Boolean = false
     private var isNoteDeleted: Boolean = false
     private var markwonTextWatcher: TextWatcher? = null
+    private var markdownExecutor: ExecutorService? = null
+    private var pendingPreviewNote: Note? = null
     private var onBackPressHandled: Boolean = false
 
     @ColorInt
@@ -145,6 +199,81 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     val markwon: Markwon by inject()
 
     val markwonEditor: MarkwonEditor by inject()
+    private val noteMarkdown: NoteMarkdownRenderer by inject()
+    private val localAssets: NodusLocalAssets by inject()
+    private val nodusController: NodusController by inject()
+    private var pendingNodusAsset: NodusLocalAsset? = null
+    private var preparingNodusAsset = false
+    private val markdownAttachments:NodusMarkdownAttachments by inject()
+    private var preparingNodusInsertion=false
+    private var localSourceWrite: Job? = null
+    private var localSourceWriteFailed = false
+    private var localSourceSubmission: Pair<Long, Deferred<String>>? = null
+    private val sourceExports:SourceExports by inject()
+    private val sourceExportSession by lazy{SourceExportSession(sourceExports)}
+    private var preparingSourceExport=false
+    private fun exportSourceSnapshot() {
+        val note=data.note ?: return
+        if(note.isList || !data.nodusSelected || preparingSourceExport || sourceExportSession.pendingId!=null)return
+        // Capture NOW, before either confirmation/picker or any suspension. Never call save/update/sync.
+        val editor=if(model.inEditMode)binding.editTextTitle.text.toString() to binding.editTextContent.text.toString() else null
+        val input=SourceExportInput.select(note.id,note.title,note.content,editor)
+        MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.nodus_source_export)
+            .setMessage(if(input.provenance==SourceProvenance.EDITOR)R.string.nodus_source_editor_provenance else R.string.nodus_source_room_provenance)
+            .setNegativeButton(android.R.string.cancel,null).setPositiveButton(R.string.nodus_source_export_confirm){_,_->
+                if(preparingSourceExport || sourceExportSession.pendingId!=null)return@setPositiveButton
+                preparingSourceExport=true
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val snapshot=sourceExports.capture(input)
+                        sourceExportSession.bind(snapshot.id)
+                        exportSource.launch(snapshot.suggestedName)
+                    } catch(cancel:CancellationException){throw cancel}
+                    catch(_:Exception){
+                        sourceExportSession.complete(null) // Release only the picker binding; retained snapshot/input are untouched.
+                        context?.let{Toast.makeText(it,R.string.nodus_source_capture_failed,Toast.LENGTH_LONG).show()}
+                    }
+                    finally {preparingSourceExport=false}
+                }
+            }.show()
+    }
+
+    private val saveNodusAsset = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val asset = pendingNodusAsset
+        pendingNodusAsset = null
+        if (uri != null) lifecycleScope.launch {
+            val result = try {
+                requireNotNull(asset)
+                val resolver = requireContext().contentResolver
+                withContext(Dispatchers.IO) {
+                    localAssets.open(asset).use { input ->
+                        requireNotNull(resolver.openOutputStream(uri, "wt")).use { output -> input.copyTo(output) }
+                    }
+                }
+                R.string.nodus_asset_exported
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { R.string.nodus_asset_export_failed }
+            if (isAdded) Toast.makeText(requireContext(), result, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun saveInlineAsset(noteId: Long, destination: String) {
+        if (pendingNodusAsset != null || preparingNodusAsset) return
+        preparingNodusAsset = true
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val asset = localAssets.resolve(noteId, destination, inlineImage = false)
+                pendingNodusAsset = asset
+                val name = asset.fileName.substringAfterLast('/').substringAfterLast('\\')
+                    .filterNot { it.isISOControl() }.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "attachment"
+                saveNodusAsset.launch(name)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                pendingNodusAsset = null
+                if (isAdded) Toast.makeText(requireContext(), R.string.nodus_asset_unavailable, Toast.LENGTH_LONG).show()
+            } finally { preparingNodusAsset = false }
+        }
+    }
 
     override val hasDefaultAnimation = false
     override val toolbar: Toolbar
@@ -167,6 +296,27 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
         model.insertAttachments(Attachment.fromUri(requireContext(), uri))
         activityModel.tempPhotoUri = null
+    }
+
+    // Append after existing launchers so their ActivityResult registration order stays stable.
+    private val exportSource=registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")){uri->
+        val destinationContext=context?.applicationContext
+        lifecycleScope.launch {
+            val result=sourceExportSession.complete(if(uri==null)null else {
+                {
+                    requireNotNull(destinationContext)
+                    require(uri.scheme=="content" && android.provider.DocumentsContract.isDocumentUri(destinationContext,uri))
+                    requireNotNull(destinationContext.contentResolver.openOutputStream(uri,"wt"))
+                }
+            })
+            val message=when(result.outcome) {
+                SourceExportOutcome.EXPORTED->R.string.nodus_source_exported
+                SourceExportOutcome.CANCELLED->R.string.nodus_source_cancelled
+                SourceExportOutcome.UNAVAILABLE->R.string.nodus_source_unavailable
+                SourceExportOutcome.WRITE_FAILED->R.string.nodus_source_write_failed
+            }
+            context?.let{Toast.makeText(it,message,Toast.LENGTH_LONG).show()}
+        }
     }
 
     private val itemTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(UP or DOWN, LEFT or RIGHT) {
@@ -280,16 +430,22 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sourceExportSession.restore(savedInstanceState?.getString("SOURCE_EXPORT_REQUEST"))
         sharedElementEnterTransition = MaterialContainerTransform().apply {
             drawingViewId = R.id.nav_host_fragment
-            duration = 300L
+            duration = 180L
             scrimColor = Color.TRANSPARENT
 
             requireContext().resolveAttribute(R.attr.colorBackground)?.let { setAllContainerColors(it) }
         }
-        reenterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 300L }
+        reenterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 180L }
 
         postponeEnterTransition()
+    }
+
+    override fun onSaveInstanceState(outState:Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("SOURCE_EXPORT_REQUEST",sourceExportSession.pendingId)
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -297,6 +453,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
         data = Data()
         isFirstLoad = true
+        pendingPreviewNote = null
 
         if (model.isNotInitialized) {
             model.initialize(
@@ -312,11 +469,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         setupAttachmentsRecycler()
         setupTasksRecycler()
         observeData()
+        observeSaveStatus()
         setupEditTexts()
         setupMarkdown()
         setupListeners()
 
-        toolbar.setTitleTextColor(Color.TRANSPARENT)
+        toolbar.setTitleTextColor(requireContext().resolveAttribute(R.attr.colorNoteText) ?: Color.BLACK)
         ViewCompat.setTransitionName(binding.root, args.transitionName)
         binding.scrollView.liftAppBarOnScroll(
             binding.layoutAppBar,
@@ -363,27 +521,14 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 R.id.action_archive_note -> {
-                    if (note.isArchived) activityModel.unarchiveNotes(note) else activityModel.archiveNotes(note)
-                    sendMessage(getString(R.string.indicator_archive_note))
-                    activity?.onBackPressedDispatcher?.onBackPressed()
+                    requestArchiveAfterLocalWrites(note,!note.isArchived)
                 }
 
-                R.id.action_delete_note -> {
-                    activityModel.deleteNotes(note)
-                    sendMessage(getString(R.string.indicator_moved_note_to_bin))
-                    activity?.onBackPressedDispatcher?.onBackPressed()
-                }
+                R.id.action_delete_note -> requestLifecycleAfterLocalWrites(note,true)
 
-                R.id.action_restore_note -> {
-                    activityModel.restoreNotes(note)
-                    activity?.onBackPressedDispatcher?.onBackPressed()
-                }
+                R.id.action_restore_note -> requestLifecycleAfterLocalWrites(note,false)
 
-                R.id.action_delete_permanently_note -> {
-                    activityModel.deleteNotesPermanently(note)
-                    sendMessage(getString(R.string.indicator_deleted_note_permanently))
-                    activity?.onBackPressedDispatcher?.onBackPressed()
-                }
+                R.id.action_delete_permanently_note -> showPermanentDeleteAfterLocalWrites(note)
 
                 R.id.action_view_tags -> {
                     findNavController().navigateSafely(
@@ -396,9 +541,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 R.id.action_pin_note -> {
-                    activityModel.pinNotes(note)
-                    // Refresh widgets to reflect pin state change
-                    WidgetUpdateHelper.updateAllWidgets(requireContext())
+                    requestPinAfterLocalWrites(note)
                 }
 
                 R.id.action_change_mode -> {
@@ -408,7 +551,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 R.id.action_hide_note -> {
-                    if (note.isHidden) activityModel.showNotes(note) else activityModel.hideNotes(note)
+                    requestVisibilityAfterLocalWrites(note,!note.isHidden)
                 }
 
                 R.id.action_do_not_sync -> {
@@ -419,6 +562,8 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     showColorChangeDialog()
                 }
 
+                R.id.action_export_source -> exportSourceSnapshot()
+
                 R.id.action_export_note -> {
                     activityModel.notesToBackup = setOf(note)
                     exportNotesLauncher.launch(null)
@@ -427,6 +572,10 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 R.id.action_share -> {
                     shareNote(requireContext(), note)
                 }
+
+                R.id.action_nodus_attachment_order -> NodusAttachmentEditDialog.order(note.id).show(parentFragmentManager,"attachment-order")
+                R.id.action_nodus_attachment_drafts -> NodusAttachmentDraftsDialog.build(note.id).show(parentFragmentManager,"attachment-drafts")
+                R.id.action_nodus_attachment_insert -> showNodusAttachmentPicker()
 
                 R.id.action_attach_file -> {
                     requestMediaLauncher.launch(null)
@@ -445,22 +594,9 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     RecordAudioDialog().show(parentFragmentManager, null)
                 }
 
-                R.id.action_enable_disable_markdown -> {
-                    if (note.isMarkdownEnabled) {
-                        activityModel.disableMarkdown(note)
-                    } else {
-                        activityModel.enableMarkdown(note)
-                    }
-                }
+                R.id.action_enable_disable_markdown -> requestMarkdownAfterLocalWrites(note,!note.isMarkdownEnabled)
 
-                R.id.action_screen_always_on -> {
-                    if (note.screenAlwaysOn) {
-                        activityModel.disableScreenAlwaysOn(note)
-                    } else {
-                        activityModel.enableScreenAlwaysOn(note)
-                    }
-                    setupScreenAlwaysOn(!note.screenAlwaysOn)
-                }
+                R.id.action_screen_always_on -> requestScreenAlwaysOnAfterLocalWrites(note,!note.screenAlwaysOn)
 
                 R.id.action_uncheck_all_tasks -> {
                     uncheckAllTasks()
@@ -484,8 +620,14 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     }
 
     override fun onDestroyView() {
-        // Dismiss the snackbar which is shown for deleted notes
         snackbar?.dismiss()
+        snackbar = null
+        mainMenu = null
+        view?.findViewById<TextView>(R.id.edit_text_content)?.removeTextChangedListener(markwonTextWatcher)
+        markwonTextWatcher = null
+        markdownExecutor?.shutdownNow()
+        markdownExecutor = null
+        pendingPreviewNote = null
         itemTouchHelper.attachToRecyclerView(null)
         attachmentsAdapter.listener = null
         tasksAdapter.listener = null
@@ -560,8 +702,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     val attachment = attachmentsAdapter.getItemAtPosition(position)
 
                     BottomSheet.show(attachment.description, parentFragmentManager) {
-                        action(R.string.attachments_edit_description, R.drawable.ic_pencil) {
-                            EditAttachmentDialog.build(noteId, attachment.path).show(parentFragmentManager, null)
+                        val expectedNodus=data.nodusSelected
+                        val sharedNodus=expectedNodus && data.note?.isLocalOnly==false
+                        action(if(sharedNodus)R.string.nodus_attachment_details else R.string.attachments_edit_description, R.drawable.ic_pencil) {
+                            if(sharedNodus)attachment.localKey?.let{NodusAttachmentEditDialog.metadata(noteId,it).show(parentFragmentManager,"attachment-details")}
+                                ?: Toast.makeText(requireContext(),R.string.nodus_asset_unavailable,Toast.LENGTH_LONG).show()
+                            else EditAttachmentDialog.build(noteId, attachment,expectedNodus).show(parentFragmentManager, null)
                         }
                         action(R.string.action_delete, R.drawable.ic_bin) {
                             model.deleteAttachment(attachment)
@@ -602,14 +748,10 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             imeOptions = EditorInfo.IME_ACTION_NEXT
             setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
 
-            setOnEditorActionListener { _, actionId, _ ->
-                when {
-                    actionId == EditorInfo.IME_ACTION_NEXT && data.note?.isList == true -> {
-                        jumpToNextTaskOrAdd(-1)
-                        true
-                    }
-
-                    else -> false
+            setOnEditorActionListener { field, actionId, event ->
+                handleEditorNextAction(field, actionId, event) {
+                    if (data.note?.isList == true) jumpToNextTaskOrAdd(-1)
+                    else editTextContent.requestFocusAndKeyboard()
                 }
             }
 
@@ -619,7 +761,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     return@doOnTextChanged
                 }
 
-                model.setNoteTitle(text.toString().trim())
+                model.setNoteTitle(if (data.nodusSelected || model.hasNodusExitWork) text.toString() else text.toString().trim())
             }
         }
 
@@ -632,7 +774,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     return@doOnTextChanged
                 }
 
-                model.setNoteContent(text.toString().trim())
+                model.setNoteContent(if (data.nodusSelected || model.hasNodusExitWork) text.toString() else text.toString().trim())
             }
             setOnFocusChangeListener { _, hasFocus ->
                 contentHasFocus = hasFocus
@@ -702,7 +844,11 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         findItem(R.id.action_delete_note)?.isVisible = !note.isDeleted
         findItem(R.id.action_view_tags)?.isVisible = !note.isDeleted
         findItem(R.id.action_change_color)?.isVisible = !note.isDeleted
+        findItem(R.id.action_export_source)?.isVisible=data.nodusSelected && data.isInitialized && !note.isList
         findItem(R.id.action_attach_file)?.isVisible = !note.isDeleted
+        findItem(R.id.action_nodus_attachment_order)?.isVisible=data.nodusSelected && !note.isLocalOnly && !note.isDeleted && note.attachments.isNotEmpty()
+        findItem(R.id.action_nodus_attachment_drafts)?.isVisible=data.nodusSelected
+        findItem(R.id.action_nodus_attachment_insert)?.isVisible=data.nodusSelected && !note.isLocalOnly && !note.isDeleted && !note.isList && note.isMarkdownEnabled && model.inEditMode
         findItem(R.id.action_record_audio)?.isVisible = !note.isDeleted
         findItem(R.id.action_take_photo)?.isVisible = !note.isDeleted
         findItem(R.id.action_convert_note)?.apply {
@@ -712,12 +858,9 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         }
 
         findItem(R.id.action_change_mode)?.apply {
-            // if view/edit mode FAB isn't displayed (user pref) show it in the top menu
-            if (!data.showFabChangeMode) {
-                setIcon(if (model.inEditMode) R.drawable.ic_show else R.drawable.ic_pencil)
-
-                isVisible = !note.isDeleted && !hasNoteEmptyContent(note)
-            }
+            icon = null
+            setTitle(if (model.inEditMode) R.string.nodus_preview else R.string.nodus_edit)
+            isVisible = !data.showFabChangeMode && !note.isDeleted && !hasNoteEmptyContent(note)
         }
 
         findItem(R.id.action_pin_note)?.apply {
@@ -733,6 +876,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
         findItem(R.id.action_archive_note)?.apply {
             title = if (note.isArchived) getString(R.string.action_unarchive) else getString(R.string.action_archive)
+            setIcon(if (note.isArchived) R.drawable.ic_unarchive else R.drawable.ic_archive_action)
             isVisible = !note.isDeleted
         }
 
@@ -766,6 +910,26 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         }
     }
 
+    private fun observeSaveStatus() {
+        val sync = model.data.map { it.nodusSelected }.distinctUntilChanged().flatMapLatest { selected ->
+            if (!selected) flowOf(null)
+            else nodusController.observeStatus().map<NodusStatus, NodusStatus?> { it }.catch { error ->
+                Log.w(TAG, "editor_sync_status_unavailable (${error.javaClass.simpleName})")
+                emit(null)
+            }
+        }
+        combine(model.localSaveState, model.data, sync) { local, editor, remote ->
+            editor.note?.let { editorSaveStatus(local, !editor.nodusSelected || it.isLocalOnly, remote) }
+        }.collect(viewLifecycleOwner) { message ->
+            binding.saveStatus.isVisible = message != null
+            message?.let {
+                binding.saveStatus.setText(it)
+                requireContext().resolveAttribute(if (it == R.string.nodus_editor_save_failed) R.attr.colorError else android.R.attr.textColorSecondary)
+                    ?.let(binding.saveStatus::setTextColor)
+            }
+        }
+    }
+
     private fun observeData() = with(binding) {
         model.data.collect(viewLifecycleOwner) { data ->
             if (data.note == null && data.isInitialized) {
@@ -783,6 +947,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
             isList = data.note.isList
             isNoteDeleted = data.note.isDeleted
+            toolbar.setTitle(if (isList) R.string.nodus_note_checklist else R.string.nodus_note_text)
 
             if (isMarkdownEnabled) {
                 enableMarkdownTextWatcher()
@@ -815,20 +980,19 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 editTextTitle.withoutTextWatchers {
-                    setText(data.note.title)
+                    setText(model.localTitleInput(data.note.id) ?: data.note.title)
                 }
 
                 when {
-                    isList -> tasksAdapter.submitList(data.note.taskList)
+                    isList -> tasksAdapter.submitList(model.localTaskInput(data.note.id) ?: data.note.taskList)
                     else -> {
-                        viewLifecycleOwner.lifecycleScope.launchWhenResumed {
-                            editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
-                                setText(data.note.content)
-                            }
-                            val (selStart, selEnd) = model.selectedRange
-                            if (selStart >= 0 && selEnd <= editTextContent.length()) {
-                                editTextContent.setSelection(selStart, selEnd)
-                            }
+                        // Populate before focus/keyboard; a deferred initial bind could replace early typing.
+                        editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
+                            setText(model.localContentInput(data.note.id) ?: data.note.content)
+                        }
+                        val (selStart, selEnd) = model.selectedRange
+                        if (selStart in 0..editTextContent.length() && selEnd in 0..editTextContent.length()) {
+                            editTextContent.setSelection(selStart, selEnd)
                         }
                     }
                 }
@@ -845,9 +1009,9 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
                 tasksAdapter.tasks.clear()
                 tasksAdapter.notifyDataSetChanged()
-                tasksAdapter.submitList(data.note.taskList)
+                tasksAdapter.submitList(model.localTaskInput(data.note.id) ?: data.note.taskList)
                 editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
-                    setText(data.note.content)
+                    setText(model.localContentInput(data.note.id) ?: data.note.content)
                 }
             }
             recyclerTasks.isVisible = isList
@@ -860,28 +1024,21 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             // Also set text of preview textviews
             textViewTitlePreview.text = data.note.title.ifEmpty { getString(R.string.indicator_untitled) }
 
-            if (isMarkdownEnabled) {
-                // Seems to be crashing often without wrapping it in a post { } call
-                textViewContentPreview.post {
-                    markwon.applyTo(textViewContentPreview, data.note.content) {
-                        tableReplacement = { Code(getString(R.string.message_cannot_preview_table)) }
-                        maximumTableColumns = 15
-                    }
-                }
-            } else {
-                textViewContentPreview.setHttpLinkText(data.note.content)
-            }
+            renderPreview(data.note)
 
             setupMenuItems(data.note, data.note.reminders.isNotEmpty())
 
             // Update notebook indicator
-            notebookView.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                requireContext().getDrawableCompat(R.drawable.ic_notebook),
-                null,
-                requireContext().getDrawableCompat(if (data.notebook == null) R.drawable.ic_add else R.drawable.ic_swap),
-                null
-            )
-            notebookView.text = data.notebook?.name ?: getString(R.string.notebooks_unassigned)
+            val notebookIcon = requireContext().getDrawableCompat(R.drawable.ic_notebook)?.apply {
+                val size = 16.dp(requireContext())
+                setBounds(0, 0, size, size)
+            }
+            val notebookChevron = requireContext().getDrawableCompat(R.drawable.ic_down)?.apply {
+                val size = 14.dp(requireContext())
+                setBounds(0, 0, size, size)
+            }
+            notebookView.setCompoundDrawablesRelative(notebookIcon, null, notebookChevron, null)
+            notebookView.text = data.notebook?.name ?: getString(R.string.nodus_add_notebook)
 
             // Update fragment background colour
             data.note.color.resId(requireContext())?.let { resId ->
@@ -918,8 +1075,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 snackbar = Snackbar.make(binding.root, "", Snackbar.LENGTH_INDEFINITE)
                     .setText(getString(R.string.indicator_deleted_note_cannot_be_edited))
                     .setAction(getString(R.string.action_restore)) { _ ->
-                        activityModel.restoreNotes(data.note)
-                        activity?.onBackPressedDispatcher?.onBackPressed()
+                        requestLifecycleAfterLocalWrites(data.note,false)
                     }
                 snackbar?.show()
                 snackbar?.addCallback(object : BaseTransientBottomBar.BaseCallback<Snackbar>() {
@@ -949,6 +1105,58 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         }
     }
 
+    private fun showNodusAttachmentPicker() {
+        val note=data.note ?: return
+        if(preparingNodusInsertion || !data.nodusSelected || note.isLocalOnly || note.isList || !model.inEditMode)return
+        val editor=binding.editTextContent
+        val range=NodusSourceRange(note.id,editor.text.toString(),editor.selectionStart,editor.selectionEnd)
+        if(range.start<0 || range.end<range.start)return
+        preparingNodusInsertion=true
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val choices=withContext(Dispatchers.IO){markdownAttachments.choices(note.id)}
+                if(choices.isEmpty())Toast.makeText(requireContext(),R.string.nodus_attachment_no_ready,Toast.LENGTH_LONG).show()
+                else MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.nodus_attachment_insert)
+                    .setItems(choices.mapIndexed{index,item->"${index+1}. ${item.label}"+if(item.description.isNotEmpty())"\n${item.description}" else ""}.toTypedArray()){_,index->
+                        val choice=choices[index]
+                        if(choice.image)MaterialAlertDialogBuilder(requireContext()).setItems(arrayOf(getString(R.string.nodus_attachment_image),getString(R.string.nodus_attachment_link))){_,mode->
+                            insertNodusAttachment(range,choice,mode==0)
+                        }.show() else insertNodusAttachment(range,choice,false)
+                    }.show()
+            } catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){Toast.makeText(requireContext(),R.string.nodus_asset_unavailable,Toast.LENGTH_LONG).show()}
+            finally {preparingNodusInsertion=false}
+        }
+    }
+
+    private fun insertNodusAttachment(range:NodusSourceRange,choice:NodusMarkdownAttachment,image:Boolean) {
+        val editor=binding.editTextContent
+        if(preparingNodusInsertion || data.note?.id!=range.noteId || !data.nodusSelected || editor.text.toString()!=range.source || editor.selectionStart!=range.start || editor.selectionEnd!=range.end) {
+            Toast.makeText(requireContext(),R.string.nodus_attachment_insert_changed,Toast.LENGTH_LONG).show();return
+        }
+        preparingNodusInsertion=true
+        editor.isEnabled=false // Keep the checked UI range stable through the atomic source-only Room edit.
+        localSourceWriteFailed=false
+        val submitted=model.submitLocalSource(range.noteId,range.source) {
+            markdownAttachments.insert(range,choice,image)
+        }
+        localSourceSubmission=range.noteId to submitted
+        localSourceWrite=viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val source=submitted.await()
+                if(model.isCurrentSource(range.noteId,submitted) && editor.text.toString()==range.source) {
+                    val caret=source.length-(range.source.length-range.end)
+                    editor.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
+                        editableText.replace(range.start,range.end,source.substring(range.start,caret))
+                        setSelection(caret)
+                    }
+                }
+            } catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){localSourceWriteFailed=true;Toast.makeText(requireContext(),R.string.nodus_attachment_insert_changed,Toast.LENGTH_LONG).show()}
+            finally {editor.isEnabled=true;preparingNodusInsertion=false}
+        }
+    }
+
     private fun setupListeners() = with(binding) {
         bottomToolbar.setOnMenuItemClickListener {
 
@@ -970,9 +1178,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
                 R.id.action_insert_image -> {
                     clearFragmentResult(MARKDOWN_DIALOG_RESULT)
-                    InsertImageDialog
-                        .build(editTextContent.selectedText ?: "")
-                        .show(parentFragmentManager, null)
+                    if(data.nodusSelected && data.note?.isLocalOnly==false) {
+                        MaterialAlertDialogBuilder(requireContext()).setItems(arrayOf(getString(R.string.nodus_attachment_insert),getString(R.string.nodus_attachment_url))){_,which->
+                            if(which==0)showNodusAttachmentPicker()
+                            else InsertImageDialog.build(editTextContent.selectedText ?: "").show(parentFragmentManager,null)
+                        }.show()
+                    } else InsertImageDialog.build(editTextContent.selectedText ?: "").show(parentFragmentManager,null)
                     null
                 }
 
@@ -1028,11 +1239,33 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         }
     }
 
+    private fun samePreviewInput(previous: Note?, note: Note): Boolean = previous != null &&
+        previous.id == note.id && previous.content == note.content &&
+        previous.isMarkdownEnabled == note.isMarkdownEnabled && previous.attachments == note.attachments
+
+    /** Coalesce visible preview work without caching attachment-resolution results. */
+    private fun renderPreview(note: Note) {
+        if (model.inEditMode || note.isList || samePreviewInput(pendingPreviewNote, note)) return
+        val origin = view ?: return
+        val preview = binding.textViewContentPreview
+        pendingPreviewNote = note
+        preview.post {
+            if (view !== origin || model.inEditMode || pendingPreviewNote !== note) return@post
+            if (!samePreviewInput(data.note, note)) { pendingPreviewNote = null; return@post }
+            if (note.isMarkdownEnabled) {
+                noteMarkdown.forNote(note.id) { destination -> saveInlineAsset(note.id, destination) }
+                    .applyTo(preview, note.content) {
+                        tableReplacement = { Code(getString(R.string.message_cannot_preview_table)) }
+                        maximumTableColumns = 15
+                    }
+            } else preview.setHttpLinkText(note.content)
+            pendingPreviewNote = null
+        }
+    }
+
     private fun setupMarkdown() {
-        markwonTextWatcher = MarkwonEditorTextWatcher.withPreRender(
-            markwonEditor, Executors.newCachedThreadPool(),
-            binding.editTextContent
-        )
+        val executor = Executors.newSingleThreadExecutor().also { markdownExecutor = it }
+        markwonTextWatcher = MarkwonEditorTextWatcher.withPreRender(markwonEditor, executor, binding.editTextContent)
     }
 
     private fun enableMarkdownTextWatcher() = with(binding) {
@@ -1076,27 +1309,143 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
     override fun setupToolbar(): Unit = with(binding) {
         super.setupToolbar()
-        val onBackPressedHandler = {
-            if (findNavController().navigateUp()) {
-                // This is needed because "Notes" label briefly appears
-                // during the shared element transition when returning.
-                // Todo: Needs a better fix
-                toolbar.setTitleTextColor(Color.TRANSPARENT)
+        val onBackPressedHandler = back@{
+            val originView = view ?: return@back
+            val originOwner = viewLifecycleOwner
+            val controller = findNavController()
+            val originEntry = controller.currentBackStackEntry
+            if (originEntry?.destination?.id != R.id.fragment_editor) return@back
+            fun sameOrigin(): Boolean {
+                val currentOwner = if (view != null && isAdded) viewLifecycleOwner else null
+                return isAdded && isEditorBackOriginCurrent(originView, originOwner, originEntry, view, currentOwner, controller.currentBackStackEntry) &&
+                    originOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            }
+            model.onBackRequested(
+                prepareLocalInput = { prepareLocalBackInput(::sameOrigin) },
+                onLocalFailure = {
+                    if (sameOrigin()) {
+                        onBackPressHandled = false
+                        Toast.makeText(requireContext(), R.string.nodus_editor_local_save_failed, Toast.LENGTH_LONG).show()
+                    }
+                },
+            ) {
+                if (!sameOrigin()) return@onBackRequested false
+                val navigated = controller.navigateUp()
+                if (navigated) {
+                    // This is needed because "Notes" label briefly appears
+                    // during the shared element transition when returning.
+                    // Todo: Needs a better fix
+                    toolbar.setTitleTextColor(Color.TRANSPARENT)
 
-                // This is needed because the view jumps around
-                // during the shared element transition when returning.
-                // Todo: Needs a better fix
-                notebookView.isVisible = false
+                    // This is needed because the view jumps around
+                    // during the shared element transition when returning.
+                    // Todo: Needs a better fix
+                    notebookView.isVisible = false
+                }
+                if (navigated || (!data.nodusSelected && !model.hasNodusExitWork)) onBackPressHandled = true
+                navigated
             }
         }
 
         toolbar.setNavigationOnClickListener { onBackPressedHandler() }
         activity?.onBackPressedDispatcher?.addCallback(viewLifecycleOwner) {
-            if (!onBackPressHandled) {
-                onBackPressedHandler()
-                onBackPressHandled = true
+            if (!onBackPressHandled) onBackPressedHandler()
+        }
+    }
+
+    private fun requestLifecycleAfterLocalWrites(observed: Note, deleted: Boolean) = requestAfterLocalWrites(observed) { note, nodus, committed ->
+        requestNoteLifecycleAction(listOf(note),deleted,expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestArchiveAfterLocalWrites(observed: Note, archived: Boolean) = requestAfterLocalWrites(observed) { note, nodus, committed ->
+        requestNoteArchiveAction(listOf(note),archived,expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestVisibilityAfterLocalWrites(observed: Note, hidden: Boolean) = requestAfterLocalWrites(observed,navigateAfterCommit=false) { note, nodus, committed ->
+        requestNoteVisibilityAction(listOf(note),hidden,expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestMarkdownAfterLocalWrites(observed: Note, enabled: Boolean) = requestAfterLocalWrites(observed,navigateAfterCommit=false) { note, nodus, committed ->
+        requestNoteMarkdownAction(listOf(note),enabled,expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestScreenAlwaysOnAfterLocalWrites(observed: Note, enabled: Boolean) = requestAfterLocalWrites(observed,navigateAfterCommit=false) { note, nodus, committed ->
+        // The current editor's existing Room observer owns its window; never a postcommit app callback.
+        requestNoteScreenAlwaysOnAction(listOf(note),enabled,expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestPinAfterLocalWrites(observed: Note) = requestAfterLocalWrites(observed,navigateAfterCommit=false) { note, nodus, committed ->
+        // The click's observed inverse is intent, even if pin state changes during input preparation.
+        requestNotePinAction(listOf(note.copy(isPinned=observed.isPinned)),expectedNodus=nodus) { if (note.id in it.committedIds) committed() }
+    }
+
+    private fun requestAfterLocalWrites(observed: Note, navigateAfterCommit: Boolean = true, submit: (Note,Boolean,() -> Unit) -> Unit) {
+        val originView = view ?: return
+        val owner = viewLifecycleOwner
+        val controller = findNavController()
+        val entry = controller.currentBackStackEntry
+        val expectedNodus = data.nodusSelected || model.hasNodusExitWork
+        fun current() = isAdded && isEditorBackOriginCurrent(originView,owner,entry,view,
+            if (view != null && isAdded) viewLifecycleOwner else null,controller.currentBackStackEntry) &&
+            owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        model.onBackRequested(
+            prepareLocalInput = { prepareLocalBackInput(::current) },
+            onLocalFailure = { if (current()) Toast.makeText(requireContext(),R.string.nodus_editor_local_save_failed,Toast.LENGTH_LONG).show() },
+        ) {
+            if (current()) data.note?.takeIf { it.id == observed.id && it.creationDate == observed.creationDate }?.let { note ->
+                submit(note,expectedNodus) {
+                    if (navigateAfterCommit && current()) activity?.onBackPressedDispatcher?.onBackPressed()
+                }
+            }
+            false // Input preparation itself does not navigate; only the committed action may request Back.
+        }
+    }
+
+    private fun showPermanentDeleteAfterLocalWrites(observed: Note) {
+        val originView = view ?: return
+        val owner = viewLifecycleOwner
+        val controller = findNavController()
+        val entry = controller.currentBackStackEntry
+        val nodusOwned = data.nodusSelected || model.hasNodusExitWork
+        fun current() = isAdded && isEditorBackOriginCurrent(originView,owner,entry,view,
+            if (view != null && isAdded) viewLifecycleOwner else null,controller.currentBackStackEntry) &&
+            owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        fun prepared(action: () -> Unit) {
+            model.onBackRequested(
+                prepareLocalInput = { prepareLocalBackInput(::current) },
+                onLocalFailure = { if (current()) Toast.makeText(requireContext(),R.string.nodus_editor_local_save_failed,Toast.LENGTH_LONG).show() },
+            ) {
+                if (current()) action()
+                false // Reuse local preparation, but confirmation itself is not navigation.
             }
         }
+        prepared {
+            data.note?.takeIf { it.id == observed.id && it.creationDate == observed.creationDate }?.let { note ->
+                showPermanentDeleteDialog(listOf(note),expectedNodus=if (nodusOwned) true else null,beforeDelete=::prepared) {
+                    activity?.onBackPressedDispatcher?.onBackPressed()
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareLocalBackInput(sameOrigin: () -> Boolean): Boolean {
+        if (!sameOrigin()) return false
+        while (true) {
+            val source = localSourceWrite
+            source?.join()
+            val current = localSourceSubmission?.let { model.isCurrentSource(it.first, it.second) } == true
+            if (current && (localSourceWriteFailed || (source?.isCancelled == true && localSourceSubmission?.second?.isCancelled == true))) return false
+            if (source === localSourceWrite) break
+        }
+        if (!sameOrigin()) return false
+        if (isFirstLoad) return true // Initialization owns its input until the first widgets are loaded.
+        val note = data.note ?: return false
+        finishLocalEditorInput(binding.root.findFocus())
+        val title = binding.editTextTitle.text.toString()
+        val content = if (isList) null else binding.editTextContent.text.toString()
+        val tasks = if (isList) tasksAdapter.tasks.map { it.copy() } else null
+        model.flushVisibleInput(note.id, title, content, tasks)
+        return model.visibleInputIsRegistered(note.id, title, content, tasks)
     }
 
     private fun addTask(position: Int = 0) {
@@ -1204,7 +1553,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     /** Gives the focus to the note body if it is empty */
     private fun requestFocusForFields(forceFocus: Boolean = false) = with(binding) {
         if (data.note?.isEmpty() == true || forceFocus) {
-            editTextContent.requestFocusAndKeyboard()
+            if (isList) {
+                if (tasksAdapter.tasks.isEmpty()) addTask()
+                else recyclerTasks.doOnNextLayout {
+                    (recyclerTasks.findViewHolderForAdapterPosition(0) as? TaskViewHolder)?.requestFocus()
+                }
+            } else editTextContent.requestFocusAndKeyboard()
         }
     }
 
@@ -1237,6 +1591,8 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         }
 
         fabChangeMode.setImageResource(if (model.inEditMode) R.drawable.ic_show else R.drawable.ic_pencil)
+        fabChangeMode.contentDescription = getString(if (model.inEditMode) R.string.nodus_preview else R.string.nodus_edit)
+        if (model.inEditMode) pendingPreviewNote = null else note?.let(::renderPreview)
         setMarkdownToolbarVisibility(note)
     }
 

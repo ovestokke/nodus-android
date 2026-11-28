@@ -29,10 +29,16 @@ internal fun affectsItemExpectation(draft: NodusDraft, wireId: String): Boolean 
 internal suspend fun resolveItemExpectation(dao: NodusDao, connectionId: String, wireId: String, basis: NodusItemExpectation): String? {
     val acknowledged = mutableListOf<Pair<NodusOutbox,String>>()
     for (id in basis.operationIds) {
-        val op = dao.outbox(connectionId, id) ?: return null
-        if (op.state != NodusOutboxState.RETIRED || dao.operationConflicts(connectionId, id).isNotEmpty()) return null
-        val revision = dao.latestEvidence(connectionId, id)?.resourceRevision ?: return null
-        if (decimalCompare(revision, basis.revision) > 0) acknowledged += op to revision
+        var op = dao.outbox(connectionId, id) ?: return null
+        val acknowledgement = operationAcknowledgement(dao, connectionId, id) ?: return null
+        val revision = acknowledgement.revision ?: continue // Discarded: retain the frozen expectation.
+        if (op.path.startsWith("/api/v2/conflicts/") && op.path.endsWith("/apply")) {
+            val record = dao.conflict(connectionId, op.path.split('/')[4]) ?: return null
+            val proposal = NodusJson.decode(V2Conflict.serializer(), wireString(record.body)).operation as? V2Proposal.Native ?: return null
+            val input = NodusJson.format.parseToJsonElement(NodusJson.encode(V2Proposal.serializer(), proposal)).jsonObject.getValue("input")
+            op = op.copy(method = proposal.method, path = proposal.path, body = input.toString().toByteArray())
+        }
+        if (decimalCompare(revision, basis.revision) > 0 && acknowledged.none { it.second == revision && it.first.path == op.path }) acknowledged += op to revision
     }
     if (!basis.completeHistory) {
         // A successful direct mutation defines this item's revision regardless of an older

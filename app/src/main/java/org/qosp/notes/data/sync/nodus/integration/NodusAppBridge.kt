@@ -2,23 +2,31 @@ package org.qosp.notes.data.sync.nodus.integration
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.Serializable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import me.msoul.datastore.defaultOf
 import org.qosp.notes.data.AppDatabase
 import org.qosp.notes.data.model.*
+import org.qosp.notes.data.repo.NodusLocalRoot
+import org.qosp.notes.data.repo.NodusLocalScope
+import org.qosp.notes.data.repo.NodusNoteTarget
+import org.qosp.notes.data.repo.NodusPurgeTarget
+import org.qosp.notes.data.repo.permanentDeleteSnapshot
 import org.qosp.notes.data.sync.nodus.NodusConfiguration
 import org.qosp.notes.data.sync.nodus.engine.newNodusId
 import org.qosp.notes.data.sync.nodus.storage.*
 
-@Serializable
-internal data class LocalGraph(val notes: List<Note>, val tags: List<Tag>, val notebooks: List<Notebook>, val version: Int = 1) { init { require(version == 1) } }
-internal val localJson = Json { encodeDefaults = true; ignoreUnknownKeys = false }
-
 /** Explicit configuration-bound activation; selecting a provider alone never activates. */
 class NodusAppBridge internal constructor(private val db: AppDatabase, private val selected: suspend () -> Boolean = {true}, private val configuration: () -> NodusConfiguration?) {
+    // Shared with the controller's existing credential/provider lifecycle operations, not a command queue.
+    internal val lifecycle = Mutex()
+    @Volatile private var purgeScopeRevision = 0L
+    internal fun invalidatePurgeScope() { purgeScopeRevision = Math.addExact(purgeScopeRevision,1L) }
+    private val confirmationRevisions = java.util.WeakHashMap<NodusPurgeTarget,Long>()
+    private val confirmationLock = Any()
+    internal suspend fun selectedForStorage(): Boolean = selected()
     internal suspend fun active(): NodusIntegrationState? {
         if (!selected()) return null
         val state = db.nodusDao.integration() ?: return null
@@ -40,8 +48,9 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
         connection.inactiveGraph?.let { checkpoint ->
             require(connection.checkpointDeviceId==config.deviceId && connection.checkpointEpoch!=null)
             val before=localJson.decodeFromString<LocalGraph>(checkpoint)
+            require(before.version == 2) { "legacy_capture_scope_unknown" }
             normalizeKeys(before)
-            val after=graph()
+            val after=graph(connectionId)
             detachPrivateMappings(after)
             val removed=connection.checkpointRemovedReminders ?: "[]"
             if(before!=after || removed!="[]") {
@@ -57,9 +66,11 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
         val state=requireNotNull(active())
         val connectionId=requireNotNull(state.activeConnectionId)
         require(db.nodusDao.captures(connectionId).isEmpty() && db.nodusDao.mappings(connectionId).isEmpty())
-        for(note in graph().notes) db.noteDao.update(note.copy(taskList=note.taskList.map { it.copy(localKey=newNodusId()) },attachments=note.attachments.map { it.copy(localKey=newNodusId()) }).toEntity())
+        val seeded=graph().notes.map{note->note.copy(taskList=note.taskList.map { it.copy(localKey=newNodusId()) },attachments=note.attachments.map { it.copy(localKey=newNodusId()) }).toEntity()}
+        db.noteDao.updateNodusPreservingText(*seeded.toTypedArray())
+        reserveLifetimes(LocalGraph(emptyList(),emptyList(),emptyList(),version=2),configuration(),all=true)
         db.nodusDao.addCapture(NodusLocalCapture(connectionId=connectionId,deviceId=requireNotNull(state.installationDeviceId),credentialEpoch=requireNotNull(state.credentialEpoch),generation=state.generation+1,
-            beforeBody=localJson.encodeToString(LocalGraph(emptyList(),emptyList(),emptyList())),afterBody=localJson.encodeToString(graph()),removedReminders="[]"))
+            beforeBody=localJson.encodeToString(LocalGraph(emptyList(),emptyList(),emptyList(),version=2)),afterBody=localJson.encodeToString(graph(connectionId)),removedReminders="[]"))
         db.nodusDao.putIntegration(state.copy(generation=state.generation+1))
     }
 
@@ -70,7 +81,95 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
         db.nodusDao.checkpoint(id,localJson.encodeToString(graph()),connection.deviceId,connection.credentialEpoch,"[]")
         db.nodusDao.putIntegration(state.copy(activeConnectionId=null))
     }
-    private suspend fun normalizeKeys(before:LocalGraph) {
+    private suspend fun localTarget(note: Note, config: NodusConfiguration?): NodusNoteTarget {
+        val state = db.nodusDao.integration()
+        val id = state?.configuredConnectionId ?: state?.activeConnectionId
+        val connection = id?.let { db.nodusDao.connection(it) }
+        val validated = state != null && connection != null && connection.realmId != null && config != null &&
+            connection.origin == config.origin.toString() && connection.deviceId == config.deviceId && connection.credentialEpoch == config.credentialEpoch &&
+            state.installationDeviceId == config.deviceId && state.credentialEpoch == config.credentialEpoch && state.origin == config.origin.toString()
+        val roots = db.nodusDao.noteMappings(note.id).map { NodusLocalRoot(it.connectionId,it.mappingId,it.wireId,db.nodusDao.snapshot(it.connectionId,NodusResourceType.NOTE,it.wireId)?.tombstone==true) }.sortedWith(compareBy({it.connectionId},{it.mappingId}))
+        return NodusNoteTarget(note.id,note.creationDate,note.isLocalOnly,note.isDeleted,
+            NodusLocalScope(id,connection?.origin,connection?.realmId,connection?.deviceId,connection?.credentialEpoch,
+                config?.origin?.toString(),config?.deviceId,config?.credentialEpoch,state?.origin,state?.installationDeviceId,state?.credentialEpoch,validated,state?.activeConnectionId,roots))
+    }
+
+    private suspend fun readNoteTarget(observed: Note, config: NodusConfiguration?, exact: Boolean): NodusNoteTarget {
+        val current = checkNotNull(db.noteDao.getById(observed.id).first()) { "editor_target_missing" }
+        check(current.creationDate == observed.creationDate && current.isLocalOnly == observed.isLocalOnly && current.isDeleted == observed.isDeleted) { "nodus_note_scope_changed" }
+        check(!exact || current.permanentDeleteSnapshot() == observed.permanentDeleteSnapshot()) { "nodus_delete_target_changed" }
+        return localTarget(current,config)
+    }
+
+    suspend fun observeNoteTarget(observed: Note, exact: Boolean = false): NodusNoteTarget {
+        check(selected()) { "nodus_storage_selection_changed" }
+        val config = configuration() // Resolve protected configuration outside Room.
+        return db.withTransaction { readNoteTarget(observed,config,exact) }
+    }
+
+    private suspend fun canonicalRevisions(target: NodusNoteTarget) = target.scope.roots.associate {
+        (it.connectionId to it.mappingId) to db.nodusDao.snapshot(it.connectionId,NodusResourceType.NOTE,it.wireId)?.revision
+    }
+
+    suspend fun observePurgeTarget(observed: Note): NodusPurgeTarget {
+        check(selected()) { "nodus_storage_selection_changed" }
+        val config = configuration()
+        return db.withTransaction {
+            val identity = readNoteTarget(observed,config,true)
+            val target = NodusPurgeTarget(identity,observed.permanentDeleteSnapshot(),this,0L,purgeScopeRevision,canonicalRevisions(identity))
+            synchronized(confirmationLock) { confirmationRevisions[target] = 0L }
+            target
+        }
+    }
+
+    private suspend fun <T> mutateTarget(target: NodusNoteTarget, shared: Boolean, config: NodusConfiguration?, block: suspend (Note) -> T): T =
+        mutate(shared=shared, expectedStorage=true) {
+            val current = checkNotNull(db.noteDao.getById(target.noteId).first()) { "editor_target_missing" }
+            check(localTarget(current,config) == target) { "nodus_note_scope_changed" }
+            db.noteDao.checkNodusTextStorage()
+            block(current)
+        }
+
+    suspend fun <T> mutateNoteTarget(target: NodusNoteTarget, shared: Boolean = true, block: suspend (Note) -> T): T =
+        mutateTarget(target,shared,configuration(),block)
+
+    /** Preflight may suspend; authority is re-read under the shared lifecycle guard, outside Room. */
+    internal suspend fun <T> mutateDestructive(expectedStorage: Boolean, shared: Boolean = true, block: suspend () -> T): T {
+        check(selected() == expectedStorage) { "nodus_storage_selection_changed" }
+        return lifecycle.withLock { mutate(shared=shared,expectedStorage=expectedStorage,block=block) }
+    }
+
+    suspend fun <T> mutatePurgeTarget(target: NodusPurgeTarget, shared: Boolean = true, block: suspend (Note) -> T): T {
+        check(selected()) { "nodus_storage_selection_changed" }
+        return lifecycle.withLock {
+            val config = configuration()
+            mutateTarget(target.identity,shared,config) { current ->
+                check(target.owner === this && target.scopeRevision == purgeScopeRevision && synchronized(confirmationLock) { confirmationRevisions[target] } == target.mutationRevision &&
+                    canonicalRevisions(target.identity) == target.canonicalRevisions) { "nodus_delete_target_changed" }
+                block(current)
+            }
+        }
+    }
+
+    /** Only memory-resident confirmations are tracked; a new Bridge/process cannot inherit their consent.
+     * Compare per note, even when paused/private/device-only. A later SQL rollback may invalidate consent
+     * conservatively; it never makes an old confirmation current again. No wall-clock or wire identity. */
+    private suspend fun <T> trackConfirmationMutations(block: suspend () -> T): T {
+        val targets = synchronized(confirmationLock) { confirmationRevisions.keys.toList() }
+        val ids = targets.map { it.identity.noteId }.distinct()
+        val before = ids.associateWith { db.noteDao.getById(it).first()?.permanentDeleteSnapshot() }
+        val result = block()
+        val after = ids.associateWith { db.noteDao.getById(it).first()?.permanentDeleteSnapshot() }
+        synchronized(confirmationLock) {
+            for (target in targets) if (before[target.identity.noteId] != after[target.identity.noteId]) {
+                if (after[target.identity.noteId] == null) confirmationRevisions.remove(target)
+                else confirmationRevisions[target]?.let { confirmationRevisions[target] = Math.addExact(it,1L) }
+            }
+        }
+        return result
+    }
+
+    private suspend fun normalizeKeys(before:LocalGraph, nodusStorage:Boolean = true) {
         for(note in graph().notes) {
             val previous=before.notes.firstOrNull { it.id==note.id }
             val seen=mutableSetOf<String>()
@@ -79,7 +178,10 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
                 if(ref.localKey==null || old==null || old.path!=ref.path || !seen.add(ref.localKey)) ref.copy(localKey=newNodusId()) else ref
             }
             val tasks=normalizeTasks(previous,note)
-            if(normalized!=note.attachments || tasks!=note.taskList) db.noteDao.update(note.copy(attachments=normalized,taskList=tasks).toEntity())
+            if(normalized!=note.attachments || tasks!=note.taskList) {
+                val entity=note.copy(attachments=normalized,taskList=tasks).toEntity()
+                if(nodusStorage)db.noteDao.updateNodusPreservingText(entity) else db.noteDao.update(entity)
+            }
         }
     }
     private fun normalizeTasks(previous:Note?,note:Note):List<NoteTask> {
@@ -101,27 +203,68 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
             db.nodusDao.checkpoint(connection.connectionId,connection.inactiveGraph,connection.checkpointDeviceId,connection.checkpointEpoch,localJson.encodeToString((old+removed).distinct()))
         }
     }
-    private suspend fun graph() = LocalGraph(db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }, db.tagDao.getAll().first().sortedBy { it.id }, db.notebookDao.getAll().first().sortedBy { it.id })
+    private suspend fun graph(connectionId: String? = null): LocalGraph {
+        val state = db.nodusDao.integration()
+        val id = connectionId ?: state?.configuredConnectionId ?: state?.activeConnectionId
+        val notes = db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }
+        val roots = if (id == null) emptyMap() else db.nodusDao.mappings(id)
+            .filter { it.resourceType == NodusResourceType.NOTE && it.parentId.isEmpty() && !it.localRowDetached && it.localRowId != null }
+            .associateBy { requireNotNull(it.localRowId) }
+        val lifetimes = notes.map { note ->
+            val root = if (note.isLocalOnly) null else roots[note.id]
+            LocalNoteLifetime(note.id,root?.mappingId,root?.wireId,root?.localKey,root?.localKey?.takeIf { it.startsWith("enrollment:") })
+        }
+        return LocalGraph(notes,db.tagDao.getAll().first().sortedBy { it.id },db.notebookDao.getAll().first().sortedBy { it.id },version=2,lifetimes=lifetimes)
+    }
 
-    /** Only local SQL and serialization. No file access, compilation or network in this block. */
-    suspend fun <T> mutate(shared: Boolean = true, userReminderRemoval: Boolean = false, block: suspend () -> T): T {
+    /** Reserve identity only for an explicit birth/enrollment, never from absence alone. */
+    private suspend fun reserveLifetimes(before: LocalGraph, config: NodusConfiguration?, all: Boolean = false) {
+        val state = db.nodusDao.integration() ?: return
+        val id = state.configuredConnectionId ?: state.activeConnectionId ?: return
+        val connection = db.nodusDao.connection(id) ?: return
+        if (config == null || connection.realmId == null || connection.origin != config.origin.toString() ||
+            connection.deviceId != config.deviceId || connection.credentialEpoch != config.credentialEpoch ||
+            state.installationDeviceId != config.deviceId || state.credentialEpoch != config.credentialEpoch || state.origin != config.origin.toString()) return
+        for (note in db.noteDao.getAll(defaultOf()).first().filterNot { it.isLocalOnly }) {
+            val old = before.notes.firstOrNull { it.id == note.id }
+            if ((all || old == null || old.isLocalOnly) && db.nodusDao.mappingByLocalRow(id,NodusResourceType.NOTE,note.id) == null) {
+                db.nodusDao.addMappings(id,listOf(NodusMapping(id,newNodusId(),NodusResourceType.NOTE,"",newNodusId(),"enrollment:${newNodusId()}",note.id)))
+            }
+        }
+    }
+
+    /** Only local SQL and serialization. No file access, compilation or network in this block.
+     * Optional readAfterMutation observes the existing normalized result inside this same transaction;
+     * it must only read. No result is returned to the caller unless the transaction commits. */
+    suspend fun <T> mutate(shared: Boolean = true, userReminderRemoval: Boolean = false, expectedStorage: Boolean? = null,
+        readAfterMutation: (suspend () -> Unit)? = null, block: suspend () -> T): T {
         // Resolve encrypted configuration before acquiring Room's write transaction.
-        val authorized = if (shared) active() else null
+        val nodusStorage = selected() // Explicit provider decision before acquiring SQL; paused Nodus is still selected.
+        // A caller's writer choice is an assertion, never capture authorization.
+        check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
+        val authorized = if (shared && nodusStorage) active() else null
+        val enrollmentConfiguration = if (shared && nodusStorage) runCatching { configuration() }.getOrNull() else null
         return db.withTransaction {
             val current = db.nodusDao.integration()
             if (authorized == null || current == null || current.activeConnectionId != authorized.activeConnectionId ||
                 current.installationDeviceId != authorized.installationDeviceId || current.credentialEpoch != authorized.credentialEpoch || current.origin != authorized.origin) {
-                if(!shared) return@withTransaction block()
+                if(!shared) {
+                    val result=trackConfirmationMutations(block)
+                    readAfterMutation?.invoke()
+                    return@withTransaction result
+                }
                 val previous=graph()
                 val before=if(userReminderRemoval) db.reminderDao.getAll().first().map { it.id }.toSet() else emptySet()
-                val result=block()
-                normalizeKeys(previous)
+                val result=trackConfirmationMutations(block)
+                normalizeKeys(previous,nodusStorage)
+                if(nodusStorage) reserveLifetimes(previous,enrollmentConfiguration)
                 detachPrivateMappings(graph())
                 if(userReminderRemoval) recordInactiveRemovals(before-db.reminderDao.getAll().first().map { it.id }.toSet())
+                readAfterMutation?.invoke()
                 return@withTransaction result
             }
             val before = graph()
-            val result = block()
+            val result = trackConfirmationMutations(block)
             val changed = graph()
             for (note in changed.notes) {
                 val previous = before.notes.firstOrNull { it.id == note.id }
@@ -132,24 +275,29 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
                     if (ref.localKey == null || ref.localKey !in allowed || previous?.attachments?.firstOrNull { it.localKey==ref.localKey }?.path != ref.path || !seen.add(ref.localKey)) ref.copy(localKey=newNodusId()) else ref
                 }
                 val tasks=normalizeTasks(previous,note)
-                if (attachments != note.attachments || tasks!=note.taskList) db.noteDao.update(note.copy(attachments=attachments,taskList=tasks).toEntity())
+                if (attachments != note.attachments || tasks!=note.taskList) db.noteDao.updateNodusPreservingText(note.copy(attachments=attachments,taskList=tasks).toEntity())
             }
-            val after = graph()
+            reserveLifetimes(before,enrollmentConfiguration)
+            val after = graph(requireNotNull(authorized.activeConnectionId))
             detachPrivateMappings(after)
             fun shared(graph: LocalGraph) = graph.copy(notes=graph.notes.map { it.copy(isCompactPreview=false,screenAlwaysOn=false) })
-            if (shared(before) == shared(after)) return@withTransaction result
+            if (shared(before) == shared(after)) {
+                readAfterMutation?.invoke()
+                return@withTransaction result
+            }
             val connectionId = requireNotNull(authorized.activeConnectionId)
             val generation = current.generation + 1
             val removed = if (userReminderRemoval) before.notes.flatMap { it.reminders }.map { it.id }.toSet() - after.notes.flatMap { it.reminders }.map { it.id }.toSet() else emptySet()
             recordInactiveRemovals(removed)
             val latest = db.nodusDao.latestCapture(connectionId)
-            fun textOnly(a: LocalGraph, b: LocalGraph): Boolean = a.tags==b.tags && a.notebooks==b.notebooks && a.notes.size==b.notes.size && a.notes.zip(b.notes).all { (old,new) -> old.copy(title=new.title,content=new.content,modifiedDate=new.modifiedDate)==new }
+            fun textOnly(a: LocalGraph, b: LocalGraph): Boolean = a.version==2 && b.version==2 && a.lifetimes==b.lifetimes && a.tags==b.tags && a.notebooks==b.notebooks && a.notes.size==b.notes.size && a.notes.zip(b.notes).all { (old,new) -> old.copy(title=new.title,content=new.content,modifiedDate=new.modifiedDate)==new }
             val coalesce = latest?.takeIf { it.state == "PENDING" && it.deviceId == authorized.installationDeviceId && it.credentialEpoch == authorized.credentialEpoch && !userReminderRemoval && textOnly(before,after) && localJson.decodeFromString<LocalGraph>(it.afterBody)==before }
             val capture = NodusLocalCapture(connectionId=connectionId, deviceId=requireNotNull(authorized.installationDeviceId), credentialEpoch=requireNotNull(authorized.credentialEpoch), generation=generation,
                 beforeBody=coalesce?.beforeBody ?: localJson.encodeToString(before), afterBody=localJson.encodeToString(after),
                 removedReminders=localJson.encodeToString((coalesce?.let { localJson.decodeFromString<List<Long>>(it.removedReminders) } ?: emptyList()) + removed))
             if (coalesce == null) db.nodusDao.addCapture(capture) else db.nodusDao.updateCapture(capture.copy(id=coalesce.id))
             db.nodusDao.putIntegration(current.copy(generation=generation))
+            readAfterMutation?.invoke()
             result
         }
     }

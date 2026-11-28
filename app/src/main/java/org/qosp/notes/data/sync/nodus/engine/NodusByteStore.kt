@@ -14,8 +14,8 @@ internal data class NodusStoredBytes(val id: String, val size: String, val sha25
 internal data class NodusVerifiedFile(val id: String, val fingerprint: String)
 
 internal class NodusByteStore(directory: File, private val maxTotalBytes: Long = MAX_TOTAL_BYTES, private val publish: (File, File) -> Unit = { from, to ->
-    require(!to.exists()) { "immutable_source_exists" }
-    Os.rename(from.path, to.path)
+    // link() installs atomically without replacing an existing recovery object.
+    Os.link(from.path, to.path)
 }, private val fingerprintFile: (File) -> String = { file ->
     val stat = Os.stat(file.path)
     "${stat.st_dev}:${stat.st_ino}:${stat.st_size}:${stat.st_mtime}:${file.lastModified()}"
@@ -57,6 +57,18 @@ internal class NodusByteStore(directory: File, private val maxTotalBytes: Long =
         require(source.isFile && source.length().toString() == size) { "source_length_mismatch" }
         FileInputStream(source).use { require(digest(it, null).second == hash) { "source_hash_mismatch" } }
         return source
+    }
+    fun openVerified(id: String, size: String, hash: String): FileInputStream {
+        val source = file(id)
+        val before = fingerprintFile(source)
+        val input = FileInputStream(source)
+        try {
+            val measured = digest(input, null)
+            require(measured.first.toString() == size && measured.second == hash) { "source_hash_or_length_mismatch" }
+            require(before == fingerprintFile(source)) { "source_replaced_during_verification" }
+            input.channel.position(0)
+            return input
+        } catch (error: Throwable) { input.close(); throw error }
     }
     fun verified(id: String, size: String, hash: String): NodusVerifiedFile {
         val before = fingerprintFile(file(id))

@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NodusAppearance" parent="">
+        <item name="android:windowBackground">@color/nodus_canvas</item>
+        <item name="android:colorBackground">@color/nodus_canvas</item>
+        <item name="colorBackground">@color/nodus_canvas</item>
+        <item name="colorSurface">@color/nodus_surface</item>
+        <item name="colorOnBackground">@color/nodus_text</item>
+        <item name="colorOnSurface">@color/nodus_text</item>
+        <item name="android:textColorPrimary">@color/nodus_text</item>
+        <item name="android:textColorSecondary">@color/nodus_muted</item>
+        <item name="android:textColorHint">@color/nodus_muted</item>
+        <item name="colorControlNormal">@color/nodus_muted</item>
+        <item name="colorNoteText">@color/nodus_text</item>
+        <item name="colorNoteIndicator">@color/nodus_muted</item>
+        <item name="colorTaskDone">@color/nodus_muted</item>
+        <item name="colorMarkdownTask">@color/nodus_muted</item>
+        <item name="colorNoteDefault">@color/nodus_raised</item>
+        <item name="colorDrawerBackground">@color/nodus_surface</item>
+        <item name="colorDrawerHeaderBackground">@color/nodus_surface</item>
+        <item name="colorBottomAppBarBackground">@color/nodus_surface</item>
+        <item name="colorOutline">@color/nodus_outline</item>
+        <item name="colorError">@color/nodus_danger</item>
+        <item name="colorOnPrimary">@color/nodus_on_accent</item>
+        <item name="colorOnSecondary">@color/nodus_on_accent</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="actionButtonStyle">@style/Widget.Nodus.ActionButton</item>
+        <item name="snackbarStyle">@style/Widget.Nodus.Snackbar</item>
+        <item name="snackbarTextViewStyle">@style/Widget.Nodus.SnackbarText</item>
+        <item name="snackbarButtonStyle">@style/Widget.Nodus.SnackbarButton</item>
+    </style>
+
+    <style name="NodusAccent" parent="">
+        <item name="colorPrimary">@color/nodus_accent</item>
+        <item name="colorSecondary">@color/nodus_accent</item>
+        <item name="colorPrimaryDark">@android:color/transparent</item>
+        <item name="colorPrimaryTranscluent">@color/nodus_selected</item>
+    </style>
+
+    <!-- Named palettes are always dark; explicit per-note color attributes are inherited. -->
+    <style name="NodusAppearanceCatppuccin" parent="NodusAppearance">
+        <item name="android:windowBackground">#181825</item>
+        <item name="android:colorBackground">#181825</item>
+        <item name="colorBackground">#181825</item>
+        <item name="colorSurface">#1E1E2E</item>
+        <item name="colorNoteDefault">#252537</item>
+        <item name="colorDrawerBackground">#1E1E2E</item>
+        <item name="colorDrawerHeaderBackground">#1E1E2E</item>
+        <item name="colorBottomAppBarBackground">#1E1E2E</item>
+        <item name="android:textColorPrimary">@color/nodus_mocha_text</item>
+        <item name="colorOnBackground">#CDD6F4</item>
+        <item name="colorOnSurface">#CDD6F4</item>
+        <item name="colorNoteText">#CDD6F4</item>
+        <item name="android:textColorSecondary">@color/nodus_mocha_muted</item>
+        <item name="android:textColorHint">@color/nodus_mocha_muted</item>
+        <item name="colorControlNormal">#A6ADC8</item>
+        <item name="colorNoteIndicator">#A6ADC8</item>
+        <item name="colorTaskDone">#A6ADC8</item>
+        <item name="colorMarkdownTask">#A6ADC8</item>
+        <item name="colorOutline">#33CDD6F4</item>
+        <item name="colorPrimary">#CBA6F7</item>
+        <item name="colorSecondary">#CBA6F7</item>
+        <item name="colorOnPrimary">#181825</item>
+        <item name="colorOnSecondary">#181825</item>
+        <item name="colorPrimaryTranscluent">#30CBA6F7</item>
+        <item name="colorError">#F38BA8</item>
+    </style>
+
+    <style name="NodusAppearanceNord" parent="NodusAppearance">
+        <item name="android:windowBackground">#2E3440</item>
+        <item name="android:colorBackground">#2E3440</item>
+        <item name="colorBackground">#2E3440</item>
+        <item name="colorSurface">#343B49</item>
+        <item name="colorNoteDefault">#3B4252</item>
+        <item name="colorDrawerBackground">#343B49</item>
+        <item name="colorDrawerHeaderBackground">#343B49</item>
+        <item name="colorBottomAppBarBackground">#343B49</item>
+        <item name="android:textColorPrimary">@color/nodus_nord_text</item>
+        <item name="colorOnBackground">#ECEFF4</item>
+        <item name="colorOnSurface">#ECEFF4</item>
+        <item name="colorNoteText">#ECEFF4</item>
+        <item name="android:textColorSecondary">@color/nodus_nord_muted</item>
+        <item name="android:textColorHint">@color/nodus_nord_muted</item>
+        <item name="colorControlNormal">#C1CAD9</item>
+        <item name="colorNoteIndicator">#C1CAD9</item>
+        <item name="colorTaskDone">#C1CAD9</item>
+        <item name="colorMarkdownTask">#C1CAD9</item>
+        <item name="colorOutline">#33ECEFF4</item>
+        <item name="colorPrimary">#88C0D0</item>
+        <item name="colorSecondary">#88C0D0</item>
+        <item name="colorOnPrimary">#202630</item>
+        <item name="colorOnSecondary">#202630</item>
+        <item name="colorPrimaryTranscluent">#3088C0D0</item>
+        <item name="colorError">#F4A2AC</item>
+    </style>
+
+    <style name="NodusAppearanceDracula" parent="NodusAppearance">
+        <item name="android:windowBackground">#222330</item>
+        <item name="android:colorBackground">#222330</item>
+        <item name="colorBackground">#222330</item>
+        <item name="colorSurface">#282A36</item>
+        <item name="colorNoteDefault">#303241</item>
+        <item name="colorDrawerBackground">#282A36</item>
+        <item name="colorDrawerHeaderBackground">#282A36</item>
+        <item name="colorBottomAppBarBackground">#282A36</item>
+        <item name="android:textColorPrimary">@color/nodus_dracula_text</item>
+        <item name="colorOnBackground">#F8F8F2</item>
+        <item name="colorOnSurface">#F8F8F2</item>
+        <item name="colorNoteText">#F8F8F2</item>
+        <item name="android:textColorSecondary">@color/nodus_dracula_muted</item>
+        <item name="android:textColorHint">@color/nodus_dracula_muted</item>
+        <item name="colorControlNormal">#BFC0D4</item>
+        <item name="colorNoteIndicator">#BFC0D4</item>
+        <item name="colorTaskDone">#BFC0D4</item>
+        <item name="colorMarkdownTask">#BFC0D4</item>
+        <item name="colorOutline">#33F8F8F2</item>
+        <item name="colorPrimary">#BD93F9</item>
+        <item name="colorSecondary">#BD93F9</item>
+        <item name="colorOnPrimary">#221934</item>
+        <item name="colorOnSecondary">#221934</item>
+        <item name="colorPrimaryTranscluent">#30BD93F9</item>
+        <item name="colorError">#FF9B9B</item>
+    </style>
+</resources>

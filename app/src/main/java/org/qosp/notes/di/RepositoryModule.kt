@@ -25,6 +25,11 @@ object RepositoryModule {
         single { NodusConfigurationStore(androidContext()) }
         single { NodusAppBridge(get(),selected={get<PreferenceRepository>().get<CloudService>().first()==CloudService.NODUS}) { get<NodusConfigurationStore>().configuration() } }
         single { NodusByteStore(androidContext()) }
+        single { NodusLocalAssets(get(), get()) }
+        single { NodusAttachmentDrafts(androidContext()) }
+        single { org.qosp.notes.data.export.SourceExports(androidContext()) }
+        single { NodusAttachmentEdits(get(), get(), get()) }
+        single { NodusMarkdownAttachments(get(), get(), get()) }
         single {
             val context=androidContext()
             NodusSyncService(get(),get(),{ get<NodusConfigurationStore>().configuration() },get(),NodusHttpEngineTransport(),NodusHttpBinaryTransport(),

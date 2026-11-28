@@ -9,10 +9,10 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
+import org.qosp.notes.R
 import org.qosp.notes.preferences.PreferenceRepository
 import org.qosp.notes.preferences.ThemeMode
 import org.qosp.notes.ui.utils.Toaster
@@ -28,20 +28,11 @@ open class BaseActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         runBlocking {
-            val (colorScheme, themeMode, darkThemeModeStyle) = withContext(Dispatchers.IO) {
-                preferenceRepository
-                    .getAll()
-                    .map {
-                        Triple(
-                            it.colorScheme.styleResource,
-                            it.themeMode.mode,
-                            it.darkThemeMode.styleResource
-                        )
-                    }
-                    .first()
-            }
-
-            theme.applyStyle(colorScheme, true)
+            val preferences = withContext(Dispatchers.IO) { preferenceRepository.getAll().first() }
+            val appearance = preferences.themeMode
+            val themeMode = appearance.mode
+            theme.applyStyle(R.style.NodusAppearance, true)
+            theme.applyStyle(preferences.colorScheme.styleResource, true)
 
             if (themeMode != AppCompatDelegate.getDefaultNightMode()) {
                 AppCompatDelegate.setDefaultNightMode(themeMode)
@@ -52,12 +43,10 @@ open class BaseActivity : AppCompatActivity() {
 
             // Check which theme should be used (light, dark, black) and set navbar color accordingly
             // if dark
-            if (themeMode == ThemeMode.DARK.mode || isAutoDark) {
-                // if black
-                darkThemeModeStyle?.let {
-                    theme.applyStyle(darkThemeModeStyle, true)
-                }
+            if (appearance.paletteStyle == null && (themeMode == ThemeMode.DARK.mode || isAutoDark)) {
+                preferences.darkThemeMode.styleResource?.let { theme.applyStyle(it, true) }
             }
+            appearance.paletteStyle?.let { theme.applyStyle(it, true) }
         }
 
         // Observe toast messages with lifecycle awareness

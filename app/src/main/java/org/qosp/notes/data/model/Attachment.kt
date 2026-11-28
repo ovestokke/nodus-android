@@ -16,4 +16,7 @@ data class Attachment(
     enum class Type { AUDIO, IMAGE, VIDEO, GENERIC }
 
     fun isEmpty() = path.isEmpty() && description.isEmpty() && fileName.isEmpty()
+
+    fun sameReferenceAs(other: Attachment): Boolean =
+        if (localKey != null && other.localKey != null) localKey == other.localKey else this == other
 }

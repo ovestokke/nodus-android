@@ -12,6 +12,7 @@ import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
+import androidx.core.view.isVisible
 import androidx.core.view.get
 import androidx.core.view.size
 import androidx.drawerlayout.widget.DrawerLayout
@@ -79,6 +80,7 @@ class MainActivity : BaseActivity() {
         R.id.fragment_sync_settings,
         R.id.fragment_settings,
         R.id.fragment_tags,
+        R.id.fragment_nodus_conflicts,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -281,9 +283,11 @@ class MainActivity : BaseActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 combine(backendProvider.syncProvider,preferenceRepository.get<CloudService>()) { backend,selected -> backend to selected }.collect { (backend,selected) ->
+                    topLevelMenu.findItem(R.id.fragment_nodus_conflicts).isVisible = selected == CloudService.NODUS
+                    textViewUsername.text = ""
+                    textViewUsername.isVisible = false
                     if(selected==CloudService.NODUS) {
-                        textViewUsername.text=getString(R.string.preferences_cloud_service)
-                        textViewProvider.text=getString(R.string.preferences_cloud_service_nodus)
+                        textViewProvider.text=getString(R.string.nodus_sync_provider)
                         return@collect
                     }
                     when (backend?.type) {
@@ -291,6 +295,7 @@ class MainActivity : BaseActivity() {
                             NextcloudConfig.fromPreferences(preferenceRepository)
                                 .filterNotNull().firstOrNull()?.let { config ->
                                     textViewUsername.text = config.username
+                                    textViewUsername.isVisible = config.username.isNotBlank()
                                     textViewProvider.text = getString(R.string.preferences_cloud_service_nextcloud)
                                 }
                         }
@@ -299,18 +304,16 @@ class MainActivity : BaseActivity() {
                             val uri = StorageConfig.storageLocation(preferenceRepository)
                                 .filterNotNull().firstOrNull()?.location
                             if (uri != null && uri.toString().isNotEmpty()) {
-                                textViewUsername.text =
-                                    uri.toFriendlyString(applicationContext)
+                                textViewUsername.text = uri.toFriendlyString(applicationContext)
+                                textViewUsername.isVisible = true
                                 textViewProvider.text = getString(R.string.preferences_cloud_service_files)
                             } else {
-                                textViewUsername.text = getString(R.string.preferences_cloud_service)
-                                textViewProvider.text = getString(R.string.preferences_cloud_service_disabled)
+                                textViewProvider.text = getString(R.string.nodus_local_device)
                             }
                         }
 
                         CloudService.DISABLED, CloudService.NODUS, null -> {
-                            textViewUsername.text = getString(R.string.preferences_cloud_service)
-                            textViewProvider.text = getString(R.string.preferences_cloud_service_disabled)
+                            textViewProvider.text = getString(R.string.nodus_local_device)
                         }
                     }
                 }
@@ -322,15 +325,20 @@ class MainActivity : BaseActivity() {
         destinationId: Int? = null,
         arguments: Bundle? = null
     ) {
+        val arguments = arguments ?: navController.currentBackStackEntry?.arguments
         val destinationId =
             when (val id = destinationId ?: navController.currentDestination?.id ?: return) {
+                R.id.fragment_main -> when {
+                    arguments?.getBoolean("remindersOnly") == true -> R.id.nav_reminders
+                    (arguments?.getLong("tagId") ?: 0L) > 0L -> R.id.fragment_tags
+                    else -> id
+                }
                 // Assign destinations that do not have a drawer entry to an existing entry
                 R.id.fragment_sync_settings -> R.id.fragment_settings
                 R.id.fragment_search -> R.id.fragment_main
                 else -> id
             }
 
-        val arguments = arguments ?: navController.currentBackStackEntry?.arguments
         val notebookId = arguments?.getLong("notebookId", -1L)?.takeIf { it >= 0L }
 
         binding.navigationView.post {
@@ -345,6 +353,12 @@ class MainActivity : BaseActivity() {
     }
 
     private fun setupDrawerMenuItems() {
+        topLevelMenu.findItem(R.id.nav_reminders).setOnMenuItemClickListener {
+            binding.drawer.closeAndThen {
+                navController.navigateSafely(R.id.fragment_main, bundleOf("remindersOnly" to true))
+            }
+            false
+        }
         // Alternative of setupWithNavController(), NavigationUI.java
         // Sets up click listeners for all drawer menu items except from notebooks.
         // Those are handled in createNotebookMenuItems()
@@ -449,6 +463,7 @@ class MainActivity : BaseActivity() {
         }
 
         activityModel.notebooks.collect(this) { (showDefaultNotebook, notebooks) ->
+            topLevelMenu.findItem(R.id.menu_notebooks).isVisible = notebooks.isNotEmpty() || showDefaultNotebook
             val notebookIds = (notebooks.map { it.id.toInt() } + R.id.nav_default_notebook).toSet()
 
             // Remove deleted notebooks from the menu

@@ -13,7 +13,7 @@ import java.io.File
 import java.io.InputStream
 
 internal class NodusDownload(val status: Int, val length: String?, val mediaType: String?, val disposition: String?,
-    val encoding: String?, val stream: InputStream, private val closeResponse: () -> Unit = {}
+    val encoding: String?, val stream: InputStream, val sha256: String? = null, private val closeResponse: () -> Unit = {}
 ) : Closeable {
     override fun close() { try { stream.close() } finally { closeResponse() } }
 }
@@ -60,8 +60,15 @@ internal class NodusHttpBinaryTransport(private val client: (NodusConfiguration)
         val request = Request.Builder().url(configuration.origin.url.newBuilder().encodedPath("/api/v2/blobs/$blobId/content").build())
             .header("Accept-Encoding", "identity").get().build()
         val response = client(configuration).newCall(request).execute()
-        NodusDownload(response.code, response.header("Content-Length"), response.header("Content-Type"),
-            response.header("Content-Disposition"), response.header("Content-Encoding"), response.body.byteStream()) { response.close() }
+        try {
+            val metadata = if (response.code == 200) BlobDownloadMetadata.from(response.headers).also {
+                require(it.contentRange == null)
+                require(response.headers.values("Content-Encoding").size <= 1)
+                require(response.header("Content-Encoding") in setOf(null, "identity"))
+            } else null
+            NodusDownload(response.code, response.header("Content-Length"), response.header("Content-Type"),
+                response.header("Content-Disposition"), response.header("Content-Encoding"), response.body.byteStream(), metadata?.sha256) { response.close() }
+        } catch (error: Throwable) { response.close(); throw error }
     }
 }
 

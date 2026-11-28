@@ -2,8 +2,8 @@ package org.qosp.notes.ui.settings
 
 import android.os.Bundle
 import android.view.View
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.Toolbar
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import kotlinx.coroutines.launch
@@ -12,7 +12,6 @@ import org.qosp.notes.R
 import org.qosp.notes.databinding.FragmentSettingsBinding
 import org.qosp.notes.preferences.AppPreferences
 import org.qosp.notes.preferences.CloudService
-import org.qosp.notes.preferences.DarkThemeMode
 import org.qosp.notes.preferences.DateFormat
 import org.qosp.notes.preferences.LayoutMode
 import org.qosp.notes.preferences.ThemeMode
@@ -120,6 +119,8 @@ class SettingsFragment : BaseFragment(resId = R.layout.fragment_settings) {
                 binding.settingThemeMode.subText = getString(themeMode.nameResource)
                 binding.settingDarkThemeMode.subText = getString(darkThemeMode.nameResource)
                 binding.settingColorScheme.subText = getString(colorScheme.nameResource)
+                binding.settingColorScheme.isVisible = themeMode.paletteStyle == null
+                binding.settingDarkThemeMode.isVisible = themeMode.paletteStyle == null && themeMode != ThemeMode.LIGHT
                 binding.settingLayoutMode.subText = getString(layoutMode.nameResource)
 
             }
@@ -140,16 +141,11 @@ class SettingsFragment : BaseFragment(resId = R.layout.fragment_settings) {
     }
 
     private fun setupThemeModeListener() = binding.settingThemeMode.setOnClickListener {
-        showPreferenceDialog(R.string.preferences_theme_mode, appPreferences.themeMode) { selected ->
+        showAppearanceDialog(requireContext(), appPreferences) { selected ->
             lifecycleScope.launch {
                 model.setPreferenceSuspending(selected)
-                if (selected.mode != AppCompatDelegate.getDefaultNightMode()) {
-                    AppCompatDelegate.setDefaultNightMode(selected.mode)
-
-                    if (selected != ThemeMode.LIGHT && appPreferences.darkThemeMode == DarkThemeMode.BLACK) {
-                        activity?.recreate()
-                    }
-                }
+                // Palette changes need reinflation even when both choices use dark mode.
+                activity?.recreate()
             }
         }
     }

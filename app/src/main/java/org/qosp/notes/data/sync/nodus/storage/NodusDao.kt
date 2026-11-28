@@ -18,7 +18,7 @@ abstract class NodusDao {
     @Query("UPDATE nodus_connections SET inactiveGraph=:graph, checkpointDeviceId=:deviceId, checkpointEpoch=:epoch, checkpointRemovedReminders=:removed WHERE connectionId=:id")
     abstract suspend fun checkpoint(id:String,graph:String?,deviceId:String?,epoch:String?,removed:String?)
 
-    @Query("SELECT COUNT(*) FROM nodus_snapshots s LEFT JOIN nodus_mappings m ON m.connectionId=s.connectionId AND m.resourceType=s.resourceType AND m.wireId=s.wireId AND m.parentId='' LEFT JOIN nodus_tracking t ON t.connectionId=m.connectionId AND t.mappingId=m.mappingId WHERE s.connectionId=:connectionId AND s.resourceType IN ('NOTE','TAG','NOTEBOOK') AND (t.baseRevision IS NULL OR length(t.baseRevision)<length(s.revision) OR (length(t.baseRevision)=length(s.revision) AND t.baseRevision<s.revision))")
+    @Query("SELECT COUNT(*) FROM nodus_snapshots s LEFT JOIN nodus_mappings m ON m.connectionId=s.connectionId AND m.resourceType=s.resourceType AND m.wireId=s.wireId AND m.parentId='' LEFT JOIN nodus_tracking t ON t.connectionId=m.connectionId AND t.mappingId=m.mappingId WHERE s.connectionId=:connectionId AND s.resourceType IN ('NOTE','TAG','NOTEBOOK') AND (t.projectionPending=1 OR t.baseRevision IS NULL OR length(t.baseRevision)<length(s.revision) OR (length(t.baseRevision)=length(s.revision) AND t.baseRevision<s.revision))")
     abstract suspend fun projectionBacklog(connectionId: String): Int
 
     @Query("SELECT * FROM nodus_conflicts WHERE connectionId=:connectionId ORDER BY conflictId")
@@ -104,7 +104,7 @@ abstract class NodusDao {
     @Query("SELECT * FROM nodus_attachments WHERE connectionId = :connectionId AND noteId = :noteId AND attachmentId = :attachmentId")
     abstract suspend fun attachment(connectionId: String, noteId: String, attachmentId: String): NodusAttachmentTransfer?
 
-    @Query("SELECT s.* FROM nodus_snapshots s LEFT JOIN nodus_mappings m ON m.connectionId=s.connectionId AND m.resourceType=s.resourceType AND m.wireId=s.wireId AND m.parentId='' LEFT JOIN nodus_tracking t ON t.connectionId=m.connectionId AND t.mappingId=m.mappingId WHERE s.connectionId=:connectionId AND s.resourceType!='BLOB' AND (t.baseRevision IS NULL OR length(t.baseRevision)<length(s.revision) OR (length(t.baseRevision)=length(s.revision) AND t.baseRevision<s.revision)) AND (length(s.revision)>length(:after) OR (length(s.revision)=length(:after) AND s.revision>:after)) ORDER BY length(s.revision), s.revision LIMIT :limit")
+    @Query("SELECT s.* FROM nodus_snapshots s LEFT JOIN nodus_mappings m ON m.connectionId=s.connectionId AND m.resourceType=s.resourceType AND m.wireId=s.wireId AND m.parentId='' LEFT JOIN nodus_tracking t ON t.connectionId=m.connectionId AND t.mappingId=m.mappingId WHERE s.connectionId=:connectionId AND s.resourceType!='BLOB' AND (t.projectionPending=1 OR t.baseRevision IS NULL OR length(t.baseRevision)<length(s.revision) OR (length(t.baseRevision)=length(s.revision) AND t.baseRevision<s.revision)) AND (length(s.revision)>length(:after) OR (length(s.revision)=length(:after) AND s.revision>:after)) ORDER BY length(s.revision), s.revision LIMIT :limit")
     abstract suspend fun projectionPage(connectionId: String, after: String, limit: Int): List<NodusSnapshot>
 
     @Query("SELECT o.* FROM nodus_outbox o JOIN nodus_mappings m ON m.connectionId=o.connectionId AND m.mappingId=o.mappingId WHERE o.connectionId=:connectionId AND o.state IN ('PREPARED','SENT','UNKNOWN') ORDER BY CASE WHEN m.resourceType IN ('TAG','NOTEBOOK') THEN 0 ELSE 1 END, o.rowid LIMIT :limit")
@@ -133,6 +133,9 @@ abstract class NodusDao {
 
     @Query("SELECT resourceRevision FROM nodus_evidence WHERE connectionId=:connectionId AND resourceType=:type AND resourceId=:wireId AND resourceRevision IS NOT NULL ORDER BY resourceRevisionDigits DESC, resourceRevision DESC LIMIT 1")
     abstract suspend fun maximumAcknowledgedRevision(connectionId: String, type: NodusResourceType, wireId: String): String?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_evidence WHERE connectionId=:connectionId AND conflictId=:conflictId AND kind='CONFLICT')")
+    abstract suspend fun hasLocalConflictEvidence(connectionId: String, conflictId: String): Boolean
 
     @Query("SELECT * FROM nodus_evidence WHERE connectionId=:connectionId AND operationId=:operationId AND kind='CONFLICT' LIMIT 101")
     abstract suspend fun operationConflicts(connectionId: String, operationId: String): List<NodusEvidence>
@@ -168,6 +171,11 @@ abstract class NodusDao {
     abstract suspend fun localNotebookReferences(id: Long): Int
     @Upsert abstract suspend fun projectTag(tag: Tag)
     @Upsert abstract suspend fun projectNotebook(notebook: Notebook)
+
+    @RawQuery protected abstract suspend fun readNoteEncoding(query: androidx.sqlite.db.SupportSQLiteQuery): String
+    @RawQuery protected abstract suspend fun readNoteTextSchema(query: androidx.sqlite.db.SupportSQLiteQuery): List<NodusTextSchemaObject>
+    @Query(NodusNoteText.UPDATE_SQL)
+    protected abstract suspend fun rebindNoteText(noteId:Long,title:ByteArray?,content:ByteArray?,modified:Long):Int
 
     // Upsert (not REPLACE) avoids SQLite's delete/reinsert cascade on existing local rows.
     @Upsert protected abstract suspend fun putNote(value: NoteEntity)
@@ -227,6 +235,20 @@ abstract class NodusDao {
         clearLocalRow(connectionId, mappingId)
     }
 
+    private suspend fun requestConflictProjection(value: NodusConflictRecord) {
+        if (isStoredHistoricalConflict(value.body)) return
+        val proposal = NodusJson.decode(V2Conflict.serializer(), wireText(value.body)).operation as? V2Proposal.Native ?: return
+        val parts = proposal.path.split('/')
+        val type = when (parts[3]) {
+            "notes" -> NodusResourceType.NOTE
+            "tags" -> NodusResourceType.TAG
+            "notebooks" -> NodusResourceType.NOTEBOOK
+            else -> return
+        }
+        val root = mappingByWire(value.connectionId, type, parts[4]) ?: return
+        tracking(value.connectionId, root.mappingId)?.let { putTracking(it.copy(projectionPending = true)) }
+    }
+
     /** Compare-and-set cursor and fixed watermark together with a complete v2 page. */
     @Transaction
     open suspend fun storePage(
@@ -260,7 +282,13 @@ abstract class NodusDao {
                 require(it.connectionId == connectionId)
                 validateConflict(it)
                 val previous = conflict(connectionId, it.conflictId)
-                if (previous != null && isStoredHistoricalConflict(previous.body)) {
+                if (it.state != "pending" && (previous == null || previous.state == "pending" ||
+                        (previous.resolutionRevision == null && it.resolutionRevision != null))) requestConflictProjection(it)
+                if (previous != null && previous.state != "pending") {
+                    // Terminal states cannot be undone by an older in-flight discovery page.
+                    require(it.state == "pending" || it.state == previous.state)
+                    previous.copy(resolutionRevision = it.resolutionRevision ?: previous.resolutionRevision)
+                } else if (previous != null && isStoredHistoricalConflict(previous.body)) {
                     require(previous.parentId == it.parentId && isStoredHistoricalConflict(it.body))
                     it.copy(body = previous.body)
                 } else it
@@ -279,6 +307,15 @@ abstract class NodusDao {
         val current = cursor(connectionId, "v2", NodusStream.CONFLICTS)
         require((current?.cursor ?: "0") == expectedCursor && current?.until == expectedUntil)
         putCursor(NodusCursor(connectionId, "v2", NodusStream.CONFLICTS, "0", null))
+    }
+
+    /** A direct authoritative read never advances the ordered domain feed. */
+    @Transaction
+    open suspend fun storeCanonicalRead(value: NodusSnapshot) {
+        requireConnection(value.connectionId)
+        validateSnapshot(value)
+        val old = snapshot(value.connectionId, value.resourceType, value.wireId)
+        if (old == null || compareDecimal(old.revision, value.revision) <= 0) putSnapshots(listOf(value))
     }
 
     /** Blob revisions do not participate in domain cursors. Preserve full metadata separately. */
@@ -447,6 +484,15 @@ abstract class NodusDao {
         }
         insertEvidence(stored)
         updateOutboxState(op.connectionId, op.operationId, state)
+        if (value.kind == NodusEvidenceKind.RECEIPT && op.path.startsWith("/api/v2/conflicts/")) {
+            val conflictId = op.path.split('/')[4]
+            conflict(op.connectionId, conflictId)?.let { conflict ->
+                // Preserve the original evidence bytes; the mutable review state is separate.
+                putConflicts(listOf(conflict.copy(state = if (op.path.endsWith("/apply")) "applied" else "discarded",
+                    resolutionRevision = stored.resourceRevision)))
+                requestConflictProjection(conflict)
+            }
+        }
     }
 
     @Transaction
@@ -553,7 +599,11 @@ abstract class NodusDao {
     private suspend fun writeGraph(note: Note, notebooks: List<Notebook>) {
         require(note.id > 0 && note.tags.all { it.id > 0 } && notebooks.all { it.id > 0 })
         require(note.reminders.all { it.id > 0 && it.noteId == note.id })
+        val original = NodusNoteText.encode(note.title, note.content)
+        NodusNoteText.requireSafeWholeRowWrite(readNoteEncoding(androidx.sqlite.db.SimpleSQLiteQuery("PRAGMA encoding")),
+            readNoteTextSchema(androidx.sqlite.db.SimpleSQLiteQuery(NodusNoteText.SCHEMA_SQL)))
         putNotebooks(notebooks); putTags(note.tags); putNote(note.toEntity())
+        check(rebindNoteText(note.id, original.title, original.content, note.modifiedDate) == 1)
         clearJoins(note.id); clearReminders(note.id)
         insertJoins(note.tags.map { NoteTagJoin(it.id, note.id) }); insertReminders(note.reminders)
     }
@@ -572,6 +622,7 @@ abstract class NodusDao {
     private fun validateConflict(value: NodusConflictRecord) {
         val decoded = NodusJson.decode(V2Conflict.serializer(), wireText(value.body))
         require(decoded.id == value.conflictId && decoded.parent == value.parentId && decoded.state.name.lowercase() == value.state)
+        value.resolutionRevision?.let { require(value.state == "applied"); requireDecimal(it) }
     }
     private fun validateSnapshot(value: NodusSnapshot) {
         val body = wireText(value.body)

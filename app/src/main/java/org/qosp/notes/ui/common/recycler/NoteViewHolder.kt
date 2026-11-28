@@ -36,6 +36,7 @@ class NoteViewHolder(
     private val markwon: Markwon,
     tasksViewPool: RecyclerView.RecycledViewPool,
     attachmentsViewPool: RecyclerView.RecycledViewPool,
+    private val noteMarkwon: (Note) -> Markwon = { markwon },
 ) : RecyclerView.ViewHolder(binding.root), SelectableViewHolder {
 
     private val tasksAdapter = TasksAdapter(true, null)
@@ -124,12 +125,12 @@ class NoteViewHolder(
 
             if (note.isMarkdownEnabled && note.content.isNotBlank()) {
                 try {
-                    markwon.applyTo(textViewContent, note.content) {
+                    noteMarkwon(note).applyTo(textViewContent, note.content) {
                         maximumTableColumns = 4
                         tableReplacement = { Code(context.getString(R.string.message_cannot_preview_table)) }
                     }
                 } catch (e: Throwable) {
-                    textViewContent.text = ""
+                    textViewContent.setHttpLinkText(note.content)
                 }
             } else {
                 textViewContent.setHttpLinkText(note.content)
@@ -179,7 +180,8 @@ class NoteViewHolder(
     fun runPayloads(note: Note, payloads: Set<NoteRecyclerAdapter.Payload>) {
         if (NoteRecyclerAdapter.Payload.TitleChanged in payloads) setTitle(note)
         if (NoteRecyclerAdapter.Payload.ContentChanged in payloads ||
-            NoteRecyclerAdapter.Payload.MarkdownChanged in payloads
+            NoteRecyclerAdapter.Payload.MarkdownChanged in payloads ||
+            NoteRecyclerAdapter.Payload.AttachmentsChanged in payloads
         ) setTextContent(note)
         if (NoteRecyclerAdapter.Payload.TasksChanged in payloads) setTasks(note, useDiff = true)
         if (NoteRecyclerAdapter.Payload.ColorChanged in payloads) updateBackgroundColor(note.color)

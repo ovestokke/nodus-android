@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nodus_canvas">#181A20</color>
+    <color name="nodus_surface">#1E2129</color>
+    <color name="nodus_raised">#242832</color>
+    <color name="nodus_text">#EDF0F7</color>
+    <color name="nodus_muted">#B0B8CA</color>
+    <color name="nodus_outline">#33EDF0F7</color>
+    <color name="nodus_accent">#BDB4FF</color>
+    <color name="nodus_on_accent">#201838</color>
+    <color name="nodus_selected">#30BDB4FF</color>
+    <color name="nodus_danger">#FF9DA6</color>
+</resources>

@@ -8,6 +8,7 @@ import org.qosp.notes.ui.sync.NodusSettingsViewModel
 import org.qosp.notes.ui.ActivityViewModel
 import org.qosp.notes.ui.archive.ArchiveViewModel
 import org.qosp.notes.ui.attachments.dialog.AttachmentDialogViewModel
+import org.qosp.notes.ui.attachments.dialog.NodusAttachmentEditViewModel
 import org.qosp.notes.ui.deleted.DeletedViewModel
 import org.qosp.notes.ui.editor.EditorViewModel
 import org.qosp.notes.ui.launcher.LauncherViewModel
@@ -39,5 +40,6 @@ object UIModule {
         viewModel { LauncherViewModel(androidApplication(), get()) }
         viewModelOf(::DeletedViewModel)
         viewModelOf(::AttachmentDialogViewModel)
+        viewModelOf(::NodusAttachmentEditViewModel)
     }
 }

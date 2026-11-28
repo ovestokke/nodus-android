@@ -27,10 +27,11 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
                     val before = localJson.decodeFromString<LocalGraph>(frozen.beforeBody)
                     val after = localJson.decodeFromString<LocalGraph>(frozen.afterBody)
                     val removed = localJson.decodeFromString<List<Long>>(frozen.removedReminders)
-                    compileGraph(connectionId, before, after, removed)
+                    require(before.version == 2 && after.version == 2) { "legacy_capture_scope_unknown" }
+                    val withdrawn=compileGraph(connectionId, before, after, removed)
                     val changed=after.notes.filter { note -> before.notes.firstOrNull { it.id==note.id } != note } + before.notes.filter { note -> after.notes.none { it.id==note.id } }
                     val privateOnly=changed.isNotEmpty() && changed.all { it.isLocalOnly } && before.tags==after.tags && before.notebooks==after.notebooks
-                    dao.updateCapture(frozen.copy(state=if (privateOnly) "PRIVATE" else "COMPILED"))
+                    dao.updateCapture(frozen.copy(state=if (withdrawn) "WITHDRAWN" else if (privateOnly) "PRIVATE" else "COMPILED",errorCode=if(withdrawn)"captured_lifetime_withdrawn" else null))
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
@@ -40,10 +41,32 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
         }
     }
 
-    private suspend fun compileGraph(connectionId: String, before: LocalGraph, after: LocalGraph, removedReminders: List<Long>) {
+    private suspend fun compileGraph(connectionId: String, before: LocalGraph, after: LocalGraph, removedReminders: List<Long>): Boolean {
         val dao=db.nodusDao
         val plan=NodusPlanning(db,connectionId)
+        var withdrawn=false
         val detachDependencies=mutableMapOf<Pair<NodusResourceType,Long>,MutableList<String>>()
+        suspend fun root(graph:LocalGraph,note:Note):NodusMapping {
+            val binding=checkNotNull(graph.lifetime(note.id)) { "capture_lifetime_missing" }
+            val mapping=checkNotNull(binding.mappingId?.let { dao.mapping(connectionId,it) }) { "capture_lifetime_unbound" }
+            check(mapping.resourceType==NodusResourceType.NOTE && mapping.parentId.isEmpty() && mapping.wireId==binding.wireId && mapping.localKey==binding.localKey) { "capture_lifetime_mismatch" }
+            return mapping
+        }
+        suspend fun needsCreate(graph:LocalGraph,note:Note,mapping:NodusMapping):Boolean {
+            val binding=checkNotNull(graph.lifetime(note.id))
+            if(binding.enrollmentKey==null || dao.tracking(connectionId,mapping.mappingId)?.baseBody!=null)return false
+            val first=dao.firstMappingIntent(connectionId,mapping.mappingId) ?: return true
+            val draft=decodeDraft(first)
+            check(draft.method=="PUT" && draft.path=="/api/v2/notes/${mapping.wireId}") { "capture_enrollment_origin_unknown" }
+            return false
+        }
+        val eligible=after.notes.filterNot { it.isLocalOnly }.filter { note ->
+            val mapping=root(after,note)
+            if(mapping.localRowDetached){withdrawn=true;false}else {
+                check(mapping.localRowId==note.id) { "capture_lifetime_mismatch" }
+                true
+            }
+        }
         suspend fun map(type: NodusResourceType, row: Long, parent: String=""): NodusMapping =
             dao.mappingByLocalRow(connectionId,type,row,parent) ?: plan.allocate(type,newNodusId(),row,parent)
         suspend fun organization(type: NodusResourceType, id: Long, name: String, oldName: String?) {
@@ -52,19 +75,15 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
             if(existing==null) plan.enqueue(mapping.mappingId) { V2OrganizationCreate(it.deviceId,it.requestId,name) }
             else if(name!=oldName) plan.enqueue(mapping.mappingId) { V2OrganizationEdit(it.deviceId,it.requestId,it.revision,name) }
         }
-        val changedNotes=after.notes.filter { note -> !note.isLocalOnly && before.notes.firstOrNull { it.id==note.id } != note }
+        val changedNotes=eligible.filter { note -> before.notes.firstOrNull { it.id==note.id } != note || before.lifetime(note.id)!=after.lifetime(note.id) || needsCreate(after,note,root(after,note)) }
         for(tag in after.tags.filter { tag -> before.tags.firstOrNull {it.id==tag.id} != tag || changedNotes.any { note -> note.tags.any{it.id==tag.id} } }) organization(NodusResourceType.TAG,tag.id,tag.name,before.tags.firstOrNull{it.id==tag.id}?.name)
         for(book in after.notebooks.filter { book -> before.notebooks.firstOrNull {it.id==book.id} != book || changedNotes.any {it.notebookId==book.id} }) organization(NodusResourceType.NOTEBOOK,book.id,book.name,before.notebooks.firstOrNull{it.id==book.id}?.name)
-        for(note in after.notes) {
+        // Private/withdrawn historical captures must not detach a newer enrollment.
+        for(note in eligible) {
             val old=before.notes.firstOrNull {it.id==note.id}
-            var root=dao.mappingByLocalRow(connectionId,NodusResourceType.NOTE,note.id)
-            if(note.isLocalOnly) {
-                if(root!=null) dao.releaseLocalRow(connectionId,root.mappingId,note.id)
-                continue
-            }
-            if(old==note) continue
-            val isNew=root==null
-            root=root ?: map(NodusResourceType.NOTE,note.id)
+            val root=root(after,note)
+            val isNew=needsCreate(after,note,root)
+            if(old==note && before.lifetime(note.id)==after.lifetime(note.id) && !isNew) continue
             val parent=root.wireId
             fun sameTask(a:org.qosp.notes.data.model.NoteTask,b:org.qosp.notes.data.model.NoteTask)=a.id==b.id && a.localKey==b.localKey
             val deletedTasks=old?.taskList.orEmpty().filter { previous -> note.taskList.none { sameTask(previous,it) } }
@@ -151,7 +170,9 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
         }
         for(note in before.notes.filter { old -> after.notes.none { it.id==old.id } }) {
             if(note.isLocalOnly) continue
-            val root=dao.mappingByLocalRow(connectionId,NodusResourceType.NOTE,note.id) ?: continue
+            val root=root(before,note)
+            if(root.localRowDetached){withdrawn=true;continue}
+            check(root.localRowId==note.id) { "capture_lifetime_mismatch" }
             if(!note.isDeleted) plan.enqueue(root.mappingId) { V2Trash(it.deviceId,it.requestId,it.revision) }
             plan.enqueue(root.mappingId,lifecycle=LifecycleAction.PURGE) { V2Lifecycle(it.deviceId,it.requestId,it.revision) }
             // Retain the mapping so the intentional purge can drain after local deletion.
@@ -159,5 +180,6 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
         suspend fun remove(type: NodusResourceType, id: Long) { dao.mappingByLocalRow(connectionId,type,id)?.let { mapping -> plan.enqueue(mapping.mappingId,dependencies=detachDependencies[type to id].orEmpty()) { V2OrganizationDelete(it.deviceId,it.requestId,it.revision) } } }
         for(tag in before.tags.filter { old -> after.tags.none{it.id==old.id} }) remove(NodusResourceType.TAG,tag.id)
         for(book in before.notebooks.filter { old -> after.notebooks.none{it.id==old.id} }) remove(NodusResourceType.NOTEBOOK,book.id)
+        return withdrawn
     }
 }

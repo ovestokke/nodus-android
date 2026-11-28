@@ -1,0 +1,36 @@
+Nodus Android native Markdown adapters
+
+This directory retains upstream license texts as application assets so the notices
+accompany future binary distributions. The repository's GPL license/provenance is
+unchanged. The adapters are maintained by this Android fork, not upstream-provided
+Markwon footnote support.
+
+LegacyDelimiterPlugin.kt adapts delimiter wrapping and the independent >=2 delimiter
+rule from:
+
+- Markwon v4.6.2, markwon-simple-ext/src/main/java/io/noties/markwon/simple/ext/
+  SimpleExtDelimiterProcessor.java (Apache License 2.0).
+  https://github.com/noties/Markwon/blob/v4.6.2/markwon-simple-ext/src/main/java/io/noties/markwon/simple/ext/SimpleExtDelimiterProcessor.java
+  Full license: Markwon-4.6.2-Apache-2.0.txt
+- commonmark-parent-0.13.0, commonmark-ext-gfm-strikethrough/src/main/java/org/
+  commonmark/ext/gfm/strikethrough/internal/StrikethroughDelimiterProcessor.java.
+  Copyright (c) 2015, Atlassian Pty Ltd. All rights reserved. BSD-2-Clause.
+  https://github.com/commonmark/commonmark-java/blob/commonmark-parent-0.13.0/commonmark-ext-gfm-strikethrough/src/main/java/org/commonmark/ext/gfm/strikethrough/internal/StrikethroughDelimiterProcessor.java
+  Full BSD notice: CommonMark-0.23.0-BSD-2-Clause.txt (the upstream notice is unchanged).
+
+Changes are documented in the adapter header: CommonMark 0.23 DelimiterRun.process,
+app-owned native highlight node, and shared two-character wrapping. Markwon's existing
+strikethrough visitor/span implementation is inherited; no default single-tilde
+processor is registered alongside the legacy-compatible processor.
+
+NativeFootnotesPlugin.kt adapts the first-reference/reachable-definition BFS policy
+from commonmark-parent-0.23.0 FootnoteHtmlNodeRenderer.java to per-render native Android
+visitors, spans, opaque document/anchor identities, TTS labels and TextView navigation.
+No HTML renderer or Markdown serializer is used by the adapter.
+Copyright (c) 2015, Atlassian Pty Ltd. All rights reserved. BSD-2-Clause.
+https://github.com/commonmark/commonmark-java/blob/commonmark-parent-0.23.0/commonmark-ext-footnotes/src/main/java/org/commonmark/ext/footnotes/internal/FootnoteHtmlNodeRenderer.java
+Full notice: CommonMark-0.23.0-BSD-2-Clause.txt.
+
+The complete parser dependency train is pinned to org.commonmark 0.23.0. Its source
+and binary license terms are in CommonMark-0.23.0-BSD-2-Clause.txt. No renderer converts
+canonical Markdown into HTML or reconstructed Markdown as a storage/export format.

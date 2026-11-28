@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Visual roles from web/src/themes.css; note color identities are unchanged. -->
+    <color name="nodus_canvas">#F6F7FA</color>
+    <color name="nodus_surface">#F0F1F5</color>
+    <color name="nodus_raised">#FFFFFF</color>
+    <color name="nodus_text">#222530</color>
+    <color name="nodus_muted">#535967</color>
+    <color name="nodus_outline">#33222530</color>
+    <color name="nodus_accent">#5140A1</color>
+    <color name="nodus_on_accent">#FFFFFF</color>
+    <color name="nodus_selected">#305140A1</color>
+    <color name="nodus_danger">#A52834</color>
+    <!-- Material NavigationView resolves Android text colors as ColorStateList resources. -->
+    <color name="nodus_mocha_text">#CDD6F4</color>
+    <color name="nodus_mocha_muted">#A6ADC8</color>
+    <color name="nodus_nord_text">#ECEFF4</color>
+    <color name="nodus_nord_muted">#C1CAD9</color>
+    <color name="nodus_dracula_text">#F8F8F2</color>
+    <color name="nodus_dracula_muted">#BFC0D4</color>
+</resources>

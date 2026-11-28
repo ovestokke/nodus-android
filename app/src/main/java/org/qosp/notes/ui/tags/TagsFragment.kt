@@ -7,6 +7,7 @@ import android.view.MenuItem
 import android.view.View
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.doOnPreDraw
+import androidx.core.os.bundleOf
 import androidx.core.view.isVisible
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
@@ -40,7 +41,7 @@ class TagsFragment : BaseFragment(R.layout.fragment_tags) {
     override val toolbar: Toolbar
         get() = binding.layoutAppBar.toolbar
     override val toolbarTitle: String
-        get() = getString(R.string.nav_tags)
+        get() = getString(R.string.nodus_nav_labels)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -65,13 +66,6 @@ class TagsFragment : BaseFragment(R.layout.fragment_tags) {
                     )
                     R.id.action_select_all -> adapter.selectAll()
                 }
-                true
-            }
-        }
-
-        binding.layoutAppBar.toolbarSelection.apply {
-            setOnMenuItemClickListener {
-
                 true
             }
         }
@@ -143,7 +137,8 @@ class TagsFragment : BaseFragment(R.layout.fragment_tags) {
                     if (args.noteId <= 0L) {
                         return findNavController()
                             .navigateSafely(
-                                TagsFragmentDirections.actionTagsToSearch().setSearchQuery(tagData.tag.name)
+                                R.id.fragment_main,
+                                bundleOf("tagId" to tagData.tag.id, "labelName" to tagData.tag.name)
                             )
                     }
 

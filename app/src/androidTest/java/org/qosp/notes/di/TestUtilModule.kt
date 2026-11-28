@@ -38,6 +38,7 @@ object TestUtilModule {
                 reminderRepository = get<ReminderRepository>(),
                 noteRepository = get<NoteRepository>(),
                 db = get(),
+                nodus = get(),
             )
         }
         single {

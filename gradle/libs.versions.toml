@@ -32,6 +32,7 @@ leakcanaryAndroid = "2.14"
 lifecycle = "2.9.2"
 lifecycleViewmodelCompose = "2.9.2"
 markwon = "4.6.2"
+commonmark = { strictly = "0.23.0" }
 material = "1.12.0"
 media = "1.7.0"
 mockk = "1.14.5"
@@ -106,6 +107,10 @@ lifecycleLiveDataKtx = { module = "androidx.lifecycle:lifecycle-livedata-ktx", v
 lifecycleRuntimeKtx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycle" }
 lifecycleService = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
 lifecycleViewModelKtx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
+commonmarkCore = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
+commonmarkTables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
+commonmarkStrikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
+commonmarkFootnotes = { module = "org.commonmark:commonmark-ext-footnotes", version.ref = "commonmark" }
 markwon = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwonEditor = { module = "io.noties.markwon:editor", version.ref = "markwon" }
 markwonLinkify = { module = "io.noties.markwon:linkify", version.ref = "markwon" }
@@ -169,7 +174,6 @@ markwon = [
     "markwonEditor",
     "markwonLinkify",
     "markwonStrikethrough",
-    "markwonSimpleExt",
     "markwonTable",
     "markwonTasklist",
     "betterLinkMovementMethod",

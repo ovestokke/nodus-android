@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.ConnectException
@@ -40,30 +41,34 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
             else -> if(pending)R.string.nodus_pairing_failed_pending else R.string.nodus_pairing_failed
         }
     }
-    private fun actionMessage(error:Exception)=when(error) {
-        is UnknownHostException,is SocketTimeoutException,is SSLException,is ConnectException,is IOException -> R.string.nodus_network_failed
-        is IllegalArgumentException -> R.string.nodus_action_invalid
-        else -> R.string.nodus_action_failed
+    private fun actionMessage(error:Exception)=when(error.message) {
+        "conflict_target_deleted" -> R.string.nodus_conflict_deleted
+        else -> when(error) {
+            is UnknownHostException,is SocketTimeoutException,is SSLException,is ConnectException,is IOException -> R.string.nodus_network_failed
+            is IllegalArgumentException -> R.string.nodus_action_invalid
+            else -> R.string.nodus_action_failed
+        }
     }
-    private fun action(success:Int?=null,clearToken:Boolean=false,pairing:Boolean=false,block:suspend ()->Unit) {
+    private fun action(success:Int?=null,clearToken:Boolean=false,pairing:Boolean=false,showConflicts:Boolean=false,block:suspend ()->Unit) {
         if(mutable.value.busy)return
         mutable.value=mutable.value.copy(busy=true,pairingBusy=pairing,message=null)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 block()
-                mutable.value=mutable.value.copy(status=controller.status(),busy=false,pairingBusy=false,message=success,
-                    credentialVersion=mutable.value.credentialVersion+if(clearToken)1 else 0)
+                val status=controller.status()
+                mutable.update { it.copy(status=status,busy=false,pairingBusy=false,message=success,
+                    credentialVersion=it.credentialVersion+if(clearToken)1 else 0,showConflicts=showConflicts || it.showConflicts) }
             } catch(cancel:CancellationException) { throw cancel }
             catch(error:Exception) {
                 val status=try {controller.status()} catch(_:Exception) {NodusStatus(issues=listOf("status_unavailable"))}
                 val message=if(pairing)pairingMessage(error,status.pairingPending) else actionMessage(error)
-                mutable.value=mutable.value.copy(status=status,busy=false,pairingBusy=false,message=message)
+                mutable.update { it.copy(status=status,busy=false,pairingBusy=false,message=message) }
             }
         }
     }
     fun load() {
         viewModelScope.launch(Dispatchers.IO) {
-            try { mutable.value=mutable.value.copy(status=controller.status()) }
+            try { val status=controller.status();mutable.update { it.copy(status=status) } }
             catch(cancel:CancellationException) { throw cancel }
             catch(_:Exception) { }
         }
@@ -76,10 +81,15 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     fun activate()=action {controller.activate(true)}
     fun disconnect(clear:Boolean)=action {controller.disconnect(clear)}
     fun sync()=action {controller.syncIfSelected()}
-    fun conflicts()=action {
+    fun conflicts()=action(showConflicts=true) {
         val entries=controller.refreshConflicts()
-        mutable.value=mutable.value.copy(conflicts=entries,showConflicts=true)
+        mutable.update { it.copy(conflicts=entries) }
     }
-    fun consumeConflictList(){mutable.value=mutable.value.copy(showConflicts=false)}
-    fun resolve(id:String,apply:Boolean)=action {controller.resolve(id,apply,true)}
+    fun consumeConflictList(){mutable.update { it.copy(showConflicts=false) }}
+    fun resolve(id:String,apply:Boolean)=action(showConflicts=true) {
+        controller.resolve(id,apply,true)
+        controller.syncIfSelected()
+        val entries=controller.refreshConflicts()
+        mutable.update { it.copy(conflicts=entries) }
+    }
 }

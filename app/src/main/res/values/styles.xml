@@ -24,14 +24,42 @@
 
     <style name="TextAppearance.Custom.DrawerItem" parent="android:Widget.TextView">
         <item name="fontFamily">@font/inter_font_family</item>
-        <item name="android:textStyle">bold</item>
+        <item name="android:textStyle">normal</item>
         <item name="android:textSize">14sp</item>
     </style>
 
     <style name="TextAppearance.Custom.Title" parent="TextAppearance.AppCompat.Title">
-        <item name="fontFamily">@font/inter_font_family</item>
-        <item name="android:textStyle">bold</item>
+        <item name="fontFamily">@font/inter_semibold</item>
+        <item name="android:textStyle">normal</item>
         <item name="android:textSize">20sp</item>
+    </style>
+
+    <style name="Widget.Nodus.Snackbar" parent="Widget.MaterialComponents.Snackbar">
+        <item name="android:background">@drawable/background_nodus_feedback</item>
+        <item name="backgroundTint">@null</item>
+        <item name="actionTextColorAlpha">1</item>
+        <item name="android:elevation">4dp</item>
+    </style>
+
+    <style name="Widget.Nodus.SnackbarText" parent="Widget.MaterialComponents.Snackbar.TextView">
+        <item name="android:textColor">?android:attr/textColorPrimary</item>
+        <item name="android:fontFamily">@font/inter_font_family</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
+    <style name="Widget.Nodus.SnackbarButton" parent="Widget.MaterialComponents.Button.TextButton.Snackbar">
+        <item name="android:textColor">?attr/colorPrimary</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="Widget.Nodus.ActionButton" parent="Widget.AppCompat.ActionButton">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">?attr/colorPrimary</item>
     </style>
 
     <style name="Widget.Custom.PopupMenu" parent="Widget.MaterialComponents.PopupMenu.Overflow">
@@ -49,14 +77,29 @@
 
     <!-- Note card & Editor -->
     <style name="TextAppearance.Custom.NoteTitle" parent="TextAppearance.AppCompat.Title">
-        <item name="android:fontFamily">@font/inter_font_family</item>
-        <item name="android:textStyle">bold</item>
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textStyle">normal</item>
         <item name="android:textSize">16sp</item>
         <item name="android:textColor">?attr/colorNoteText</item>
     </style>
 
     <style name="TextAppearance.Custom.NoteBody" parent="TextAppearance.MaterialComponents.Body1">
+        <item name="android:fontFamily">@font/inter_font_family</item>
         <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:textColor">?attr/colorNoteText</item>
+    </style>
+
+    <style name="TextAppearance.Nodus.EditorTitle" parent="TextAppearance.Custom.Title">
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textColor">?attr/colorNoteText</item>
+    </style>
+
+    <style name="TextAppearance.Nodus.EditorBody" parent="TextAppearance.MaterialComponents.Body1">
+        <item name="android:fontFamily">@font/inter_font_family</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:lineSpacingExtra">4dp</item>
         <item name="android:textColor">?attr/colorNoteText</item>
     </style>
 
@@ -90,6 +133,16 @@
     <style name="DialogTheme" parent="@style/ThemeOverlay.MaterialComponents.MaterialAlertDialog">
         <item name="materialAlertDialogTitleTextStyle">@style/DialogTitle</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialogRounded</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.Nodus.DialogButton</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.Nodus.DialogButton</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.Nodus.DialogButton</item>
+    </style>
+
+    <style name="Widget.Nodus.DialogButton" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:fontFamily">@font/inter_semibold</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:letterSpacing">0</item>
     </style>
 
     <style name="MaterialAlertDialogRounded" parent="MaterialAlertDialog.MaterialComponents">

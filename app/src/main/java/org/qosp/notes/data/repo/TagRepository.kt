@@ -17,7 +17,7 @@ class TagRepository(
     private val nodus: org.qosp.notes.data.sync.nodus.integration.NodusAppBridge? = null,
 ) {
 
-    private suspend fun <T> capture(block: suspend () -> T): T = nodus?.mutate(block=block) ?: block()
+    private suspend fun <T> capture(expectedStorage: Boolean? = null, block: suspend () -> T): T = nodus?.mutate(expectedStorage=expectedStorage,block=block) ?: block()
 
     fun getAll(): Flow<List<Tag>> {
         return tagDao.getAll()
@@ -40,16 +40,18 @@ class TagRepository(
     }
 
     suspend fun delete(vararg tags: Tag, shouldSync: Boolean = true) {
+        val nodusStorage = nodus?.selectedForStorage() == true
         val affectedNotes = tags
             .map { noteTagDao.getNotesByTagId(it.id).first() }
             .flatten()
             .filterNot { it.isLocalOnly }
 
-        capture { tagDao.delete(*tags) }
+        capture(expectedStorage=nodusStorage) { tagDao.delete(*tags) }
 
-        if (shouldSync) {
+        // Nodus already captured the tag/membership change; this legacy nudge owns no note fields.
+        if (shouldSync && !nodusStorage) {
             syncScope.launch {
-                affectedNotes.forEach { noteRepository.updateNotes(it) }
+                affectedNotes.forEach { noteRepository.updateNotes(it,expectedStorage=false) }
             }
         }
     }
@@ -59,23 +61,25 @@ class TagRepository(
     }
 
     suspend fun addTagToNote(tagId: Long, noteId: Long, shouldSync: Boolean = true) {
-        capture { noteTagDao.insert(NoteTagJoin(tagId, noteId)) }
+        val nodusStorage = nodus?.selectedForStorage() == true
+        capture(expectedStorage=nodusStorage) { noteTagDao.insert(NoteTagJoin(tagId, noteId)) }
 
-        if (shouldSync) {
+        if (shouldSync && !nodusStorage) {
             syncScope.launch {
                 val note = noteRepository.getById(noteId).first()?.takeUnless { it.isLocalOnly } ?: return@launch
-                noteRepository.updateNotes(note)
+                noteRepository.updateNotes(note,expectedStorage=false)
             }
         }
     }
 
     suspend fun deleteTagFromNote(tagId: Long, noteId: Long, shouldSync: Boolean = true) {
-        capture { noteTagDao.delete(NoteTagJoin(tagId, noteId)) }
+        val nodusStorage = nodus?.selectedForStorage() == true
+        capture(expectedStorage=nodusStorage) { noteTagDao.delete(NoteTagJoin(tagId, noteId)) }
 
-        if (shouldSync) {
+        if (shouldSync && !nodusStorage) {
             syncScope.launch {
                 val note = noteRepository.getById(noteId).first()?.takeUnless { it.isLocalOnly } ?: return@launch
-                noteRepository.updateNotes(note)
+                noteRepository.updateNotes(note,expectedStorage=false)
             }
         }
     }

@@ -61,14 +61,23 @@ class NodusControllerTest {
     private var roundTrip=false
     private var conflict:V2Conflict?=null
     private var freshNote:V2Note?=null
+    private var feedNote:V2Note?=null
+    private var sendResponse:((NodusOutbox)->NodusHttpResult)?=null
+    private val conflictQueries=mutableListOf<Map<String,String>>()
     private val http=object:NodusEngineTransport {
         override suspend fun get(configuration:NodusConfiguration,path:String,query:Map<String,String>):NodusHttpResult {
             assertFalse(db.inTransaction());gets+=path
             if(path=="/api/v2/changes")changeQueries+=query.toMap()
+            if(path=="/api/v2/conflicts")conflictQueries+=query.toMap()
             if(roundTrip)return server.get(configuration,path,query)
             return when(path) {
                 "/api/v2/capabilities" -> NodusHttpResult(200,caps.toByteArray())
-                "/api/v2/changes" -> NodusHttpResult(authenticated,NodusJson.encode(V2Changes.serializer(),V2Changes(emptyList(),"0","0",false)).toByteArray())
+                "/api/v2/changes" -> {
+                    val note=feedNote
+                    val revision=note?.revision ?: "0"
+                    val events=if(note!=null && decimalCompare(revision,query["after"] ?: "0")>0)listOf(V2Event.Note(revision,"note",note)) else emptyList()
+                    NodusHttpResult(authenticated,NodusJson.encode(V2Changes.serializer(),V2Changes(events,revision,revision,false)).toByteArray())
+                }
                 "/api/v2/conflicts" -> NodusHttpResult(200,NodusJson.encode(V2Conflicts.serializer(),V2Conflicts(listOfNotNull(conflict),if(conflict==null)"0" else "50",if(conflict==null)"0" else "50",false)).toByteArray())
                 else -> if(noteResponseStatus==200) NodusHttpResult(200,NodusJson.encode(V2Note.serializer(),requireNotNull(freshNote)).toByteArray())
                     else NodusHttpResult(noteResponseStatus,"""{"error":"not found"}""".toByteArray())
@@ -76,6 +85,7 @@ class NodusControllerTest {
         }
         override suspend fun send(configuration:NodusConfiguration,operation:NodusOutbox):NodusHttpResult {
             assertFalse(db.inTransaction());sent+=operation
+            sendResponse?.let { return it(operation) }
             return if(roundTrip)server.send(configuration,operation) else if(responseStatus==200)FakeNodusTransport.receipt(operation.path.split('/')[3].dropLast(1),operation.path.split('/')[4],"1") else NodusHttpResult(responseStatus,"""{"error":"unavailable"}""".toByteArray(),"1")
         }
     }
@@ -133,9 +143,11 @@ class NodusControllerTest {
         assertThrows(Exception::class.java){runBlocking{controller.activate(false)}}
         controller.activate(true)
         assertTrue(controller.status().active);assertTrue(controller.status().pending>0)
+        withTimeout(5000) { assertTrue(controller.observeStatus().first().active) }
         assertEquals(1,scheduled)
         controller.execute()
         assertTrue(controller.status().synchronized)
+        withTimeout(5000) { assertTrue(controller.observeStatus().first().synchronized) }
         controller.select(CloudService.NEXTCLOUD)
         assertNull(bridge.active());assertNull(controller.workerIfSelected());assertNull(controller.syncIfSelected())
         controller.select(CloudService.NODUS);assertNull(bridge.active())
@@ -240,8 +252,141 @@ class NodusControllerTest {
         controller.refreshConflicts();controller.resolve("discard-clash",false,true)
         assertTrue(dao.operations(id).any{it.path.endsWith("/discard")})
         assertEquals("retained local draft",db.noteDao.getById(localId).first()!!.title)
-        assertEquals(evidence,controller.conflictList().first{it.id=="clash"})
+        assertEquals(evidence.copy(resolutionPending=true),controller.conflictList().first{it.id=="clash"})
         assertTrue(dao.captures(id).isNotEmpty())
+    }
+
+    @Test fun keepCurrentCompletesThroughControllerWorkerAndProjectionWithoutLosingEvidence():Unit=runBlocking { resolveExistingConflict(false) }
+    @Test fun useProposedCompletesThroughControllerWorkerAndProjectionWithoutLosingEvidence():Unit=runBlocking { resolveExistingConflict(true) }
+
+    private suspend fun resolveExistingConflict(apply:Boolean) {
+        val localId=db.noteDao.insert(Note(title="original").toEntity())
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val config=credentials.configuration()!!
+        NodusCaptureCompiler(db,bridge,NodusAttachments(db,id,{config},bytes,http,binary)).compile()
+        val root=dao.mappingByLocalRow(id,NodusResourceType.NOTE,localId)!!
+        val original=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id=root.wireId,revision="1",title="original",
+            state=NoteState.LIVE,trashedAt=null,sourceTrashedAt=null,items=emptyList(),attachments=emptyList(),reminders=emptyList(),primaryReminderId=null,tagIds=emptyList(),notebookId=null)
+        feedNote=original
+        controller.execute()
+        assertTrue(controller.status().synchronized)
+        bridge.mutate { db.noteDao.update(db.noteDao.getById(localId).first()!!.copy(title="local proposal").toEntity()) }
+        NodusCaptureCompiler(db,bridge,NodusAttachments(db,id,{config},bytes,http,binary)).compile()
+        val edit=dao.operations(id).last { it.method=="PATCH" }
+        val exact=edit.body!!.clone()
+        val proposal=V2Proposal.Native("v2",edit.method,edit.path,NodusJson.decode(V2EditNote.serializer(),wireString(exact)),wireString(exact))
+        feedNote=original.copy(revision="3",title="server version")
+        conflict=V2Conflict("clash",ConflictState.PENDING,"","revision_mismatch",proposal,feedNote)
+        sendResponse={ FakeNodusTransport.clash("clash","4") }
+        controller.execute()
+        assertEquals(1,controller.status().conflicted)
+        assertEquals("local proposal",db.noteDao.getById(localId).first()!!.title)
+        freshNote=feedNote
+        controller.resolve("clash",apply,true)
+        assertTrue(controller.conflictList().single().resolutionPending)
+        sendResponse={
+            if(apply) {
+                feedNote=original.copy(revision="6",title="local proposal")
+                FakeNodusTransport.receipt("note",root.wireId,"6")
+            } else NodusHttpResult(200,"""{"conflictId":"clash","revision":"5","state":"discarded"}""".toByteArray())
+        }
+        controller.execute()
+        assertEquals(if(apply)"local proposal" else "server version",db.noteDao.getById(localId).first()!!.title)
+        assertTrue(controller.conflictList().isEmpty())
+        assertTrue(controller.status().synchronized)
+        assertArrayEquals(exact,dao.outbox(id,edit.operationId)!!.body)
+        assertTrue(dao.captures(id).any { it.afterBody.contains("local proposal") })
+        assertTrue(conflictQueries.all { it["after"]=="0" })
+    }
+
+    @Test fun incompleteDiscoveryCannotReportUpToDateOrNoRemainingWork():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        controller.execute()
+        assertTrue(controller.status().synchronized)
+        val input=V2EditNote(credentials.configuration()!!.deviceId,"source","1",title=WireField.Present("proposal"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n",input,NodusJson.encode(V2EditNote.serializer(),input))
+        val resolved=V2Conflict("closed",ConflictState.DISCARDED,"","revision_mismatch",proposal,null)
+        dao.storePage(id,NodusStream.CONFLICTS,"0",null,"1","2",true,emptyList(),listOf(NodusConflictRecord(id,"closed","discarded","",NodusJson.encode(V2Conflict.serializer(),resolved).toByteArray())))
+        val status=controller.status()
+        assertEquals(0,status.conflicted)
+        assertTrue(status.conflictsLoading)
+        assertTrue(status.pending>0)
+        assertFalse(status.synchronized)
+    }
+
+    @Test fun backgroundSyncRefreshesResolutionStatesWithoutOpeningReview():Unit=runBlocking {
+        configure();controller.activate(true)
+        val input=V2EditNote(credentials.configuration()!!.deviceId,"source","1",title=WireField.Present("proposal"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n",input,NodusJson.encode(V2EditNote.serializer(),input))
+        conflict=V2Conflict("clash",ConflictState.PENDING,"","revision_mismatch",proposal,null)
+        controller.refreshConflicts()
+        conflict=V2Conflict("clash",ConflictState.DISCARDED,"","revision_mismatch",proposal,null)
+        controller.execute()
+        assertEquals("0",conflictQueries.last()["after"])
+        assertEquals(0,controller.status().conflicted)
+        assertTrue(controller.conflictList().isEmpty())
+    }
+
+    @Test fun multiFieldPatchesAndContentChangesShowEveryValueWithoutRequestMetadata():Unit=runBlocking {
+        configure();controller.activate(true)
+        val config=credentials.configuration()!!
+        val old=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="n")
+        val input=V2EditNote(config.deviceId,"private-request","1",title=WireField.Present("new title"),hidden=WireField.Present(true))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n",input,NodusJson.encode(V2EditNote.serializer(),input))
+        conflict=V2Conflict("multi",ConflictState.PENDING,"","revision_mismatch",proposal,old)
+        val view=controller.refreshConflicts().single()
+        assertTrue(view.proposed!!.contains("new title"));assertTrue(view.proposed.contains("Hidden: true"))
+        assertTrue(view.current!!.contains(old.title));assertTrue(view.current.contains("Hidden: ${old.hidden}"))
+        assertFalse(view.toString().contains("private-request"));assertFalse(view.toString().contains(config.deviceId))
+        val content=V2Content(config.deviceId,"private-content-request","1",NoteKind.TEXT,text=WireField.Present("replacement text"))
+        conflict=V2Conflict("content",ConflictState.PENDING,"","revision_mismatch",V2Proposal.Native("v2","POST","/api/v2/notes/n/content",content,NodusJson.encode(V2Content.serializer(),content)),old)
+        val contentView=controller.refreshConflicts().single { it.id=="content" }
+        assertTrue(contentView.proposed!!.contains("replacement text"))
+        assertFalse(contentView.toString().contains("private-content-request"))
+    }
+
+    @Test fun deletedItemApplyFailsClearlyButKeepCurrentRemainsAvailable():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val config=credentials.configuration()!!
+        val input=V2Toggle(config.deviceId,"deleted-item-request","1",true)
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n/items/missing/checked",input,NodusJson.encode(V2Toggle.serializer(),input))
+        freshNote=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="n",items=emptyList())
+        conflict=V2Conflict("deleted-item",ConflictState.PENDING,"","deleted_target",proposal,freshNote)
+        controller.refreshConflicts()
+        val error=assertThrows(IllegalArgumentException::class.java) {runBlocking{controller.resolve("deleted-item",true,true)}}
+        assertEquals("conflict_target_deleted",error.message)
+        assertTrue(dao.operations(id).isEmpty())
+        controller.resolve("deleted-item",false,true)
+        assertTrue(dao.operations(id).single().path.endsWith("/discard"))
+    }
+
+    @Test fun reviewListsOnlyPendingConflictsAndKeepsResolvedEvidence():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val input=V2EditNote(credentials.configuration()!!.deviceId,"source","1",title=WireField.Present("proposal"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n",input,NodusJson.encode(V2EditNote.serializer(),input))
+        for(state in listOf(ConflictState.APPLIED,ConflictState.DISCARDED,ConflictState.PENDING)) {
+            conflict=V2Conflict(state.name.lowercase(),state,"","revision_mismatch",proposal,null)
+            controller.refreshConflicts()
+        }
+        assertEquals(listOf("pending"),controller.conflictList().map { it.id })
+        assertEquals(1,controller.status().conflicted)
+        assertEquals(3,dao.conflicts(id).size)
+    }
+
+    @Test fun foreignNoteEditCanBeAppliedWithoutAnExistingLocalMapping():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val input=V2EditNote(credentials.configuration()!!.deviceId,"foreign-edit","1",title=WireField.Present("proposal"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/foreign-note",input,NodusJson.encode(V2EditNote.serializer(),input))
+        freshNote=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="foreign-note",revision="41")
+        conflict=V2Conflict("foreign-edit",ConflictState.PENDING,"","revision_mismatch",proposal,freshNote)
+        controller.refreshConflicts();controller.resolve("foreign-edit",true,true)
+        assertNotNull(dao.mappingByWire(id,NodusResourceType.NOTE,"foreign-note"))
+        assertEquals("41",NodusJson.decode(V2Apply.serializer(),wireString(dao.operations(id).single().body!!)).expectedRevision)
     }
 
     @Test fun itemConflictApplyUsesFreshItemRevisionInsteadOfAggregateRevision():Unit=runBlocking {

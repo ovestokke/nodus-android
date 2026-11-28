@@ -7,12 +7,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.msoul.datastore.defaultOf
+import org.qosp.notes.data.DatabaseConverters
+import org.qosp.notes.data.model.Attachment
+import org.qosp.notes.data.model.NoteTask
 import org.qosp.notes.data.dao.IdMappingDao
 import org.qosp.notes.data.dao.NoteDao
 import org.qosp.notes.data.dao.ReminderDao
 import org.qosp.notes.data.model.IdMapping
 import org.qosp.notes.data.model.Note
 import org.qosp.notes.data.model.NoteEntity
+import org.qosp.notes.data.model.NoteColor
 import org.qosp.notes.data.sync.core.AvailabilityStatus
 import org.qosp.notes.data.sync.core.BackendProvider
 import org.qosp.notes.data.sync.core.BaseResult
@@ -35,6 +39,7 @@ import org.qosp.notes.preferences.CloudService
 import org.qosp.notes.preferences.SortMethod
 import org.qosp.notes.ui.utils.Toaster
 import java.time.Instant
+import org.qosp.notes.data.sync.nodus.storage.NodusNoteText
 
 class NoteRepositoryImpl(
     private val noteDao: NoteDao,
@@ -49,7 +54,7 @@ class NoteRepositoryImpl(
     private val nodusController: org.qosp.notes.data.sync.nodus.integration.NodusController? = null
 ) : NoteRepository {
 
-    private suspend fun <T> capture(shared: Boolean = true, block: suspend () -> T): T = nodus?.mutate(shared, block=block) ?: block()
+    private suspend fun <T> capture(shared: Boolean = true, expectedStorage: Boolean? = null, block: suspend () -> T): T = nodus?.mutate(shared, expectedStorage=expectedStorage, block=block) ?: block()
 
     private val tag = NoteRepositoryImpl::class.java.simpleName
     private val syncMutex = Mutex()
@@ -181,7 +186,9 @@ class NoteRepositoryImpl(
 
     override suspend fun insertNote(note: Note, sync: Boolean): Long {
         Log.d(tag, "insertNote: Creating note '${note.title}', isLocalOnly=${note.isLocalOnly}")
-        val noteId = capture(sync) { noteDao.insert(note.copy(taskList=note.taskList.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) },attachments=note.attachments.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) }).toEntity()) }
+        val nodusStorage = nodus?.selectedForStorage() == true
+        val entity = note.copy(taskList=note.taskList.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) },attachments=note.attachments.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) }).toEntity()
+        val noteId = capture(sync, expectedStorage=nodusStorage) { if(nodusStorage)noteDao.insertNodusPreservingText(entity) else noteDao.insert(entity) }
         if (note.isLocalOnly.not() && backendProvider.isSyncing && sync) {
             val note1 = note.copy(id = noteId)
             processRemoteActions(note1.id, Create(note1))
@@ -189,38 +196,217 @@ class NoteRepositoryImpl(
         return noteId
     }
 
-    override suspend fun updateNotes(vararg notes: Note, sync: Boolean) = notes.forEach { updateNote(it, sync) }
+    override suspend fun updateNotes(vararg notes: Note, sync: Boolean, expectedStorage: Boolean?) = notes.forEach { updateNote(it, sync, expectedStorage) }
 
-    private suspend fun updateNote(note: Note, sync: Boolean) {
+    override suspend fun patchEditorText(noteId: Long, title: String?, content: String?) {
+        require(noteId > 0 && (title != null || content != null))
+        val titleBytes = NodusNoteText.utf8(title)
+        val contentBytes = NodusNoteText.utf8(content)
+        capture(expectedStorage=true) {
+            NodusNoteText.requireUtf8(noteDao.textEncoding())
+            check(noteDao.patchEditorText(noteId, titleBytes, contentBytes, Instant.now().epochSecond) == 1) { "editor_target_missing" }
+        }
+    }
+
+    override suspend fun patchEditorColor(noteId: Long, color: NoteColor) {
+        require(noteId > 0)
+        capture(expectedStorage=true) {
+            noteDao.checkNodusTextStorage()
+            check(noteDao.patchEditorColor(noteId, color, Instant.now().epochSecond) == 1) { "editor_target_missing" }
+        }
+    }
+
+    private suspend fun editorAction(noteId: Long, update: suspend () -> Int) {
+        require(noteId > 0)
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutate(expectedStorage=true) {
+            noteDao.checkNodusTextStorage()
+            check(update() == 1) { "editor_target_missing" }
+        }
+    }
+
+    override suspend fun removeEditorAttachment(noteId: Long, attachment: Attachment) = editorAction(noteId) {
+        val current = DatabaseConverters.attachmentsFromJson(checkNotNull(noteDao.editorAttachmentJson(noteId)) { "editor_target_missing" })
+        val index = current.indexOfFirst { it.sameReferenceAs(attachment) }
+        val remaining = current.filterIndexed { position, _ -> position != index }
+        noteDao.patchEditorAttachments(noteId, DatabaseConverters.jsonFromAttachments(remaining), Instant.now().epochSecond)
+    }
+
+    override suspend fun appendEditorAttachments(noteId: Long, attachments: List<Attachment>) {
+        val additions = attachments.toList()
+        editorAction(noteId) {
+            val current = DatabaseConverters.attachmentsFromJson(checkNotNull(noteDao.editorAttachmentJson(noteId)) { "editor_target_missing" })
+            noteDao.patchEditorAttachments(noteId, DatabaseConverters.jsonFromAttachments(current + additions), Instant.now().epochSecond)
+        }
+    }
+
+    override suspend fun patchPrivateAttachmentDescription(noteId: Long, target: Attachment, description: String) = editorAction(noteId) {
+        val localOnly = checkNotNull(noteDao.editorLocalOnly(noteId)) { "editor_target_missing" }
+        check(localOnly) { "nodus_attachment_description_scope_changed" }
+        val current = DatabaseConverters.attachmentsFromJson(checkNotNull(noteDao.editorAttachmentJson(noteId)) { "editor_target_missing" })
+        val updated = current.map { if (it.sameReferenceAs(target)) it.copy(description=description) else it }
+        noteDao.patchEditorAttachments(noteId, DatabaseConverters.jsonFromAttachments(updated), Instant.now().epochSecond)
+    }
+
+    override suspend fun patchPrivateAttachmentDescriptionTargets(noteId: Long, targets: List<Attachment>, description: String): List<Attachment> {
+        require(noteId > 0 && targets.isNotEmpty())
+        val observed=targets.map { it.copy() }
+        var matched=emptyList<Int>()
+        var written=emptyList<Attachment>()
+        var committed=emptyList<Attachment>()
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutate(expectedStorage=true,readAfterMutation={
+            val normalized=DatabaseConverters.attachmentsFromJson(checkNotNull(noteDao.editorAttachmentJson(noteId)) { "editor_target_missing" })
+            // Positions are proof only while this exact transaction/order remains fixed.
+            // Existing normalization changes keys, never list order or other ref fields.
+            check(normalized.size==written.size && normalized.indices.all {
+                normalized[it].copy(localKey=null)==written[it].copy(localKey=null)
+            }) { "private_description_target_changed" }
+            committed=matched.map { normalized[it].copy() }
+            check(committed.all { it.localKey!=null } && committed.map { it.localKey }.distinct().size==committed.size) {
+                "private_description_target_changed"
+            }
+        }) {
+            noteDao.checkNodusTextStorage()
+            val localOnly=checkNotNull(noteDao.editorLocalOnly(noteId)) { "editor_target_missing" }
+            check(localOnly) { "nodus_attachment_description_scope_changed" }
+            val current=DatabaseConverters.attachmentsFromJson(checkNotNull(noteDao.editorAttachmentJson(noteId)) { "editor_target_missing" })
+            matched=current.indices.filter { i -> observed.any { current[i].sameReferenceAs(it) } }
+            written=current.mapIndexed { i,ref -> if(i in matched) ref.copy(description=description) else ref }
+            check(noteDao.patchEditorAttachments(noteId,DatabaseConverters.jsonFromAttachments(written),Instant.now().epochSecond)==1) { "editor_target_missing" }
+        }
+        return committed
+    }
+
+    override suspend fun replaceEditorTasks(noteId: Long, tasks: List<NoteTask>) {
+        val json = DatabaseConverters.jsonFromTasks(tasks.toList())
+        editorAction(noteId) { noteDao.patchEditorTasks(noteId, json, Instant.now().epochSecond) }
+    }
+
+    override suspend fun setEditorKind(noteId: Long, isList: Boolean) = editorAction(noteId) {
+        noteDao.patchEditorKind(noteId, isList, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityPin(noteId: Long, pinned: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityPin(noteId, pinned, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityNotebook(noteId: Long, notebookId: Long?) = editorAction(noteId) {
+        noteDao.patchActivityNotebook(noteId, notebookId, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityCompactPreview(noteId: Long, compact: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityCompactPreview(noteId, compact)
+    }
+
+    override suspend fun patchActivityArchive(noteId: Long, archived: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityArchive(noteId, archived, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityHidden(noteId: Long, hidden: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityHidden(noteId, hidden, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityMarkdown(noteId: Long, enabled: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityMarkdown(noteId, enabled, Instant.now().epochSecond)
+    }
+
+    override suspend fun patchActivityScreenAlwaysOn(noteId: Long, enabled: Boolean) = editorAction(noteId) {
+        noteDao.patchActivityScreenAlwaysOn(noteId, enabled)
+    }
+
+    private suspend fun updateNote(note: Note, sync: Boolean, expectedStorage: Boolean? = null) {
         Log.d(tag, "updateNote: Updating note ID=${note.id}, title='${note.title}'")
-        capture(sync) { noteDao.update(note.toEntity()) }
+        val nodusStorage = nodus?.selectedForStorage() == true
+        check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
+        capture(sync, expectedStorage=nodusStorage) { if(nodusStorage)noteDao.updateNodusPreservingText(note.toEntity()) else noteDao.update(note.toEntity()) }
         if (note.isLocalOnly.not() && backendProvider.isSyncing && sync) {
             processRemoteActions(note.id, Update(note))
         }
     }
 
-    override suspend fun moveNotesToBin(vararg notes: Note, sync: Boolean) {
+    override suspend fun observeNodusNoteTarget(observed: Note): NodusNoteTarget =
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.observeNoteTarget(observed)
+
+    override suspend fun setNodusNoteLocality(target: NodusNoteTarget, localOnly: Boolean) {
+        check(localOnly || target.scope.validated) { "nodus_sync_scope_unavailable" }
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutateNoteTarget(target) {
+            check(noteDao.patchNodusLocality(target.noteId,localOnly) == 1) { "editor_target_missing" }
+        }
+    }
+
+    private suspend fun lifecycle(target: NodusNoteTarget, deleted: Boolean) {
+        check(deleted || target.scope.roots.none { it.connectionId == target.scope.connectionId && it.purged }) { "nodus_note_purged" }
+        check(target.scope.validated || (target.scope.connectionId == null && target.scope.roots.isEmpty())) { "nodus_sync_scope_unavailable" }
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutateNoteTarget(target) {
+            check(noteDao.patchNodusLifecycle(target.noteId,deleted,if(deleted)Instant.now().epochSecond else null) == 1) { "editor_target_missing" }
+            reminderDao.invalidateNoteAlarms(target.noteId)
+        }
+    }
+
+    override suspend fun trashNodusNote(target: NodusNoteTarget) = lifecycle(target,true)
+    override suspend fun restoreNodusNote(target: NodusNoteTarget) = lifecycle(target,false)
+
+    override suspend fun observeNodusPurgeTarget(observed: Note): NodusPurgeTarget {
+        val snapshot = observed.permanentDeleteSnapshot()
+        check(snapshot.isDeleted) { "nodus_delete_target_changed" }
+        return checkNotNull(nodus) { "nodus_storage_unavailable" }.observePurgeTarget(snapshot)
+    }
+
+    private suspend fun deleteCurrentNodusNote(target: NodusPurgeTarget, shared: Boolean = true) {
+        val scope = target.identity.scope
+        check(scope.validated || (scope.connectionId == null && scope.roots.isEmpty())) { "nodus_sync_scope_unavailable" }
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutatePurgeTarget(target, shared=shared) { current ->
+            check(current.permanentDeleteSnapshot() == target.note) { "nodus_delete_target_changed" }
+            reminderDao.retainAlarmCancellations(current.id)
+            noteDao.delete(current.toEntity())
+            // Keep applied alarm rows as the durable post-commit cancellation work for reconcile().
+            // Root mappings, frozen requests, captures and attachment/draft bytes are not cleared.
+        }
+    }
+
+    override suspend fun purgeNodusNote(target: NodusPurgeTarget) {
+        check(target.note.isDeleted && target.identity.deleted) { "nodus_delete_target_changed" }
+        deleteCurrentNodusNote(target)
+    }
+
+    override suspend fun deleteAutomaticNotes(vararg notes: Note) {
+        if (nodus?.selectedForStorage() != true) return deleteNotes(*notes,expectedStorage=false)
+        nodus.mutate(expectedStorage=true) {
+            for (candidate in notes) {
+                val current = noteDao.getById(candidate.id).first() ?: continue
+                if (current.isDeleted && current.creationDate == candidate.creationDate && current.isLocalOnly == candidate.isLocalOnly &&
+                    current.deletionDate == candidate.deletionDate && nodus.cleanupEligible(current.id)) noteDao.delete(current.toEntity())
+            }
+        }
+    }
+
+    override suspend fun moveNotesToBin(vararg notes: Note, sync: Boolean, expectedStorage: Boolean?) {
         Log.d(tag, "moveNotesToBin: Moving ${notes.size} notes to bin")
         val entities = notes.map { it.toEntity().copy(isDeleted = true, deletionDate = Instant.now().epochSecond) }
             .toTypedArray<NoteEntity>()
 
-        capture(sync) {
-            noteDao.update(*entities)
+        val nodusStorage = nodus?.selectedForStorage() == true
+        check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
+        capture(sync, expectedStorage=nodusStorage) {
+            if(nodusStorage)noteDao.updateNodusPreservingText(*entities) else noteDao.update(*entities)
             reminderDao.deleteIfNoteIdIn(notes.map { it.id })
+            cleanMappingsForLocalNotes(*notes)
         }
-        cleanMappingsForLocalNotes(*notes)
         notes.filterNot { it.isLocalOnly }.forEach {
             if (sync) processRemoteActions(it.id, Delete(it))
         }
     }
 
-    override suspend fun restoreNotes(vararg notes: Note) {
+    override suspend fun restoreNotes(vararg notes: Note, expectedStorage: Boolean?) {
         Log.d(tag, "restoreNotes: Restoring ${notes.size} notes from bin")
         val array = notes
             .map { it.toEntity().copy(isDeleted = false, deletionDate = null) }
             .toTypedArray()
-        capture { noteDao.update(*array) }
-        cleanMappingsForLocalNotes(*notes)
+        val nodusStorage = nodus?.selectedForStorage() == true
+        check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
+        capture(expectedStorage=nodusStorage) {
+            if(nodusStorage)noteDao.updateNodusPreservingText(*array) else noteDao.update(*array)
+            cleanMappingsForLocalNotes(*notes)
+        }
         if (backendProvider.isSyncing) {
             backendProvider.syncProvider.value?.let { syncProvider ->
                 syncingScope.launch {
@@ -241,10 +427,23 @@ class NoteRepositoryImpl(
         }
     }
 
-    override suspend fun deleteNotes(vararg notes: Note, sync: Boolean) {
+    override suspend fun deleteNotes(vararg notes: Note, sync: Boolean, expectedStorage: Boolean?) {
         Log.d(tag, "deleteNotes: Permanently deleting ${notes.size} notes")
-        val array = notes.map { it.toEntity() }.toTypedArray()
-        capture(sync) { noteDao.delete(*array) }
+        val selected = nodus?.selectedForStorage() == true
+        check(expectedStorage == null || expectedStorage == selected) { "nodus_storage_selection_changed" }
+        if (selected) {
+            for (observed in notes) {
+                val snapshot = observed.permanentDeleteSnapshot()
+                val target = checkNotNull(nodus).observePurgeTarget(snapshot)
+                deleteCurrentNodusNote(target, shared=sync)
+            }
+        } else {
+            val array = notes.map { it.toEntity() }.toTypedArray()
+            if (nodus != null) nodus.mutateDestructive(expectedStorage=false,shared=sync) {
+                notes.forEach { reminderDao.retainAlarmCancellations(it.id) }
+                noteDao.delete(*array)
+            } else capture(sync,expectedStorage=false) { noteDao.delete(*array) }
+        }
         if (sync) notes.filterNot { it.isLocalOnly }.forEach {
             processRemoteActions(it.id, Delete(it))
         }
@@ -253,16 +452,33 @@ class NoteRepositoryImpl(
     override suspend fun discardEmptyNotes(): Boolean {
         val notes = noteDao.getAllBlankTitleNotes().first().filter { it.isEmpty() && (nodus?.cleanupEligible(it.id) != false) }.toTypedArray()
         Log.d(tag, "discardEmptyNotes: Found ${notes.size} empty notes to discard")
-        deleteNotes(*notes)
+        if (nodus?.selectedForStorage() == true) {
+            var removed = false
+            nodus.mutate(expectedStorage=true) {
+                for (candidate in notes) {
+                    val current = noteDao.getById(candidate.id).first() ?: continue
+                    if (current.isEmpty() && nodus.cleanupEligible(current.id)) { noteDao.delete(current.toEntity()); removed=true }
+                }
+            }
+            return removed
+        }
+        deleteNotes(*notes,expectedStorage=false)
         return notes.isNotEmpty()
     }
 
     override suspend fun permanentlyDeleteNotesInBin() {
         val notes = noteDao.getDeleted(defaultOf()).first().toTypedArray()
-        capture {
+        if (nodus?.selectedForStorage() == true) {
+            notes.forEach { purgeNodusNote(observeNodusPurgeTarget(it)) }
+            return
+        }
+        val deletion: suspend () -> Unit = {
+            if (nodus != null) notes.forEach { reminderDao.retainAlarmCancellations(it.id) }
             idMappingDao.deleteByLocalId(*notes.map { it.id }.toLongArray())
             noteDao.delete(*notes.map { it.toEntity() }.toTypedArray())
         }
+        if (nodus != null) nodus.mutateDestructive(expectedStorage=false,block=deletion)
+        else capture(expectedStorage=false,block=deletion)
     }
 
     override fun getById(noteId: Long): Flow<Note?> {

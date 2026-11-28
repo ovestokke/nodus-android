@@ -117,6 +117,17 @@ class AttachmentUtilsTest {
         assertEquals(Attachment.Type.GENERIC, attachment.type)
     }
 
+    @Test
+    fun `fromUri retains the exact reference filename as metadata`() {
+        val uri=Uri.parse("content://documents/one")
+        val cursor=android.database.MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)).apply {addRow(arrayOf("../original æ.png"))}
+        every {mockContentResolver.getType(uri)} returns "image/png"
+        every {mockContentResolver.query(uri,null,null,null,null)} returns cursor
+        val attachment=Attachment.fromUri(mockContext,uri)
+        assertEquals("../original æ.png",attachment.fileName)
+        assertEquals(uri.toString(),attachment.path)
+    }
+
     // ───────────────────────────────────────────────────────────────────────────
     // getAttachmentUri — URI path resolution
     // ───────────────────────────────────────────────────────────────────────────
@@ -133,6 +144,12 @@ class AttachmentUtilsTest {
         val fileUri = "file:///sdcard/music/track.ogg"
         val uri = getAttachmentUri(mockContext, fileUri)
         assertEquals(Uri.parse(fileUri), uri)
+    }
+
+    @Test
+    fun `getAttachmentUri accepts the file URI produced by private byte projection`() {
+        val uri=java.io.File("/private/nodus-bytes/00000000-0000-0000-0000-000000000000.bin").toURI().toString()
+        assertEquals(Uri.parse(uri),getAttachmentUri(mockContext,uri))
     }
 
     // ───────────────────────────────────────────────────────────────────────────

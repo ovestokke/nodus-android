@@ -2,9 +2,13 @@ package org.qosp.notes.data.sync.nodus.integration
 
 import androidx.room.withTransaction
 import androidx.work.ListenableWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.Mutex
 import org.qosp.notes.data.AppDatabase
 import org.qosp.notes.data.sync.core.BaseResult
 import org.qosp.notes.data.sync.core.GenericError
@@ -16,7 +20,7 @@ import org.qosp.notes.preferences.CloudService
 import org.qosp.notes.preferences.PreferenceRepository
 
 data class NodusStatus(val connectionId:String?=null,val origin:String="",val tokenSaved:Boolean=false,val pairingPending:Boolean=false,val pairingCancelable:Boolean=false,val active:Boolean=false,
-    val pending:Int=0,val conflicted:Int=0,val blocked:Int=0,val unknown:Int=0,val issues:List<String> = emptyList()) {
+    val pending:Int=0,val conflicted:Int=0,val blocked:Int=0,val unknown:Int=0,val issues:List<String> = emptyList(),val conflictsLoading:Boolean=false) {
     val synchronized:Boolean get()=active && pending==0 && conflicted==0 && blocked==0 && unknown==0
 }
 data class NodusConnectionView(val id:String,val origin:String,val realmId:String?)
@@ -27,7 +31,8 @@ data class NodusConflictView(
     val description:String,
     val proposed:String?=null,
     val current:String?=null,
-    val historical:Boolean=false
+    val historical:Boolean=false,
+    val resolutionPending:Boolean=false
 )
 
 /** Account identity is intentionally NOT inferred from token/origin. Each fresh setup has
@@ -38,14 +43,18 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     private val networkAllowed:suspend () -> Boolean = {true},private val schedule:() -> Unit = {}
 ) {
     private val dao get()=db.nodusDao
-    private val lifecycle=Mutex()
+    private val lifecycle get()=bridge.lifecycle
+    private suspend fun <T> lifecycleChange(block:suspend () -> T):T = lifecycle.withLock {
+        bridge.invalidatePurgeScope()
+        block()
+    }
     suspend fun selected()=preferences.get<CloudService>().first()==CloudService.NODUS
-    suspend fun select(provider:CloudService) = lifecycle.withLock {
+    suspend fun select(provider:CloudService) = lifecycleChange {
         if(provider!=CloudService.NODUS) bridge.deactivate()
         preferences.set(provider)
     }
     private suspend fun storageGate() {
-        check(db.openHelper.writableDatabase.version==6)
+        check(db.openHelper.writableDatabase.version==7)
         dao.integration();dao.allCaptures();dao.allAttachmentTransfers()
         bytes.checkAvailable()
     }
@@ -77,10 +86,10 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         if(result.status==503) error("pairing_recovery_required")
         require(result.status==200)
         val redeemed=NodusJson.decode(PairingRedeem.serializer(),wireString(result.body))
-        val config=credentials.acceptPairing(pending,redeemed)
+        val config=lifecycleChange { credentials.acceptPairing(pending,redeemed) }
         val accepted=requireNotNull(credentials.pendingPairing())
         val realmId=testConfiguration(config)
-        lifecycle.withLock {
+        lifecycleChange {
             bridge.deactivate()
             val state=dao.integration()
             val alreadyConfigured=state?.configuredConnectionId?.let { configuredId ->
@@ -113,11 +122,11 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         }
         credentials.completePairing(accepted.requestId)
     }
-    suspend fun cancelPairing()=credentials.cancelPendingPairing()
+    suspend fun cancelPairing()=lifecycleChange { credentials.cancelPendingPairing() }
     suspend fun configureFresh(origin:String,token:String,confirmed:Boolean) {
         require(confirmed)
         val realmId=testConnection(origin,token)
-        lifecycle.withLock {
+        lifecycleChange {
         bridge.deactivate()
         val config=credentials.configure(NodusOrigin.parse(origin),token)
         val connection=NodusConnection(newNodusId(),config.origin.toString(),newNodusId(),config.deviceId,config.credentialEpoch,realmId=realmId)
@@ -129,7 +138,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
     private suspend fun requireRealm(id:String,realm:String) {
         if(dao.connection(id)?.realmId==realm) return
-        lifecycle.withLock {
+        lifecycleChange {
             db.withTransaction {
                 if(dao.integration()?.activeConnectionId==id) bridge.deactivate()
                 dao.integration()?.takeIf { it.configuredConnectionId==id }?.let {
@@ -146,7 +155,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val connection=requireNotNull(dao.connection(id))
         val targetOrigin=origin ?: connection.origin
         requireRealm(id,testConnection(targetOrigin,token))
-        lifecycle.withLock {
+        lifecycleChange {
         require(dao.integration()?.configuredConnectionId==id && dao.connection(id)?.credentialEpoch==connection.credentialEpoch)
         bridge.deactivate()
         val config=credentials.configure(NodusOrigin.parse(targetOrigin),token)
@@ -167,7 +176,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val config=requireNotNull(credentials.configuration())
         require(state.credentialEpoch==config.credentialEpoch && state.installationDeviceId==config.deviceId)
         requireRealm(id,testConnection(config.origin.toString(),config.bearerToken))
-        lifecycle.withLock {
+        lifecycleChange {
             val current=requireNotNull(credentials.configuration())
             require(current.credentialEpoch==config.credentialEpoch && selected())
         db.withTransaction {
@@ -177,18 +186,25 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         }
         schedule()
     }
-    suspend fun disconnect(clear:Boolean=false) = lifecycle.withLock {
+    suspend fun disconnect(clear:Boolean=false) = lifecycleChange {
         bridge.deactivate()
         if(clear) credentials.clearCredential()
     }
     suspend fun retainedConnections():List<NodusConnectionView> = dao.connections().map { NodusConnectionView(it.connectionId,it.origin,it.realmId) }
-    suspend fun reviewConnection(id:String) = lifecycle.withLock {
+    suspend fun reviewConnection(id:String) = lifecycleChange {
         bridge.deactivate()
         db.withTransaction {
             val connection=requireNotNull(dao.connection(id))
             dao.putIntegration(NodusIntegrationState(configuredConnectionId=id,origin=connection.origin,generation=dao.integration()?.generation ?: 0))
         }
     }
+
+    /** Local journal status only: observing it does not start a network request. */
+    fun observeStatus(): Flow<NodusStatus> = db.invalidationTracker.createFlow(
+        "nodus_integration", "nodus_connections", "nodus_mappings", "nodus_tracking",
+        "nodus_captures", "nodus_intents", "nodus_outbox", "nodus_cursors",
+        "nodus_evidence", "nodus_conflicts", "nodus_blobs", "nodus_attachments", "reminders",
+    ).map { status() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun status():NodusStatus {
         val state=dao.integration()
@@ -206,18 +222,20 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val alarmBacklog=db.reminderDao.alarmBacklog()
         val issues=((if(alarmBacklog>0)listOf("alarm_reconciliation_pending")else emptyList())+operations.mapNotNull { dao.latestEvidence(id,it.operationId)?.errorCode }+listOfNotNull(state.lastError)+captures.filter{it.state=="BLOCKED"}.mapNotNull{it.errorCode}+refs.mapNotNull{it.errorCode}+blobs.mapNotNull{it.errorCode}).distinct()
         val active=bridge.active()!=null
+        val changesCursor=dao.cursor(id,"v2",NodusStream.CHANGES)
+        val conflictsLoading=dao.cursor(id,"v2",NodusStream.CONFLICTS)?.until!=null
         val conflictIds=mutableSetOf<String>()
         var retainedDrafts=0
         for(op in operations) for(evidence in dao.operationConflicts(id,op.operationId)) {
             val conflictId=evidence.conflictId
             if(conflictId!=null && conflicts.none{it.conflictId==conflictId && it.state!="pending"}) conflictIds+=conflictId
-            if(conflictId==null || dao.resolutionReceipt(id,"/api/v2/conflicts/$conflictId/apply")==null) retainedDrafts++
+            if(conflictId==null || (conflictAppliedRevision(dao,id,conflictId)==null && !conflictDiscarded(dao,id,conflictId))) retainedDrafts++
         }
         return NodusStatus(id,state.origin.orEmpty(),config!=null && config.credentialEpoch==state.credentialEpoch && config.deviceId==state.installationDeviceId && config.origin.toString()==state.origin,pairingPending,pairingCancelable,active,
-            alarmBacklog+(if(dao.cursor(id,"v2",NodusStream.CHANGES)==null)1 else 0)+dao.projectionBacklog(id)+operations.count{it.state!=NodusOutboxState.RETIRED}+unprepared+captures.count{it.state in setOf("PENDING","COMPILING")}+refs.count{it.state!=NodusReadiness.AVAILABLE && it.state!=NodusReadiness.ERROR},
+            alarmBacklog+(if(changesCursor==null || changesCursor.until!=null)1 else 0)+(if(conflictsLoading)1 else 0)+dao.projectionBacklog(id)+operations.count{it.state!=NodusOutboxState.RETIRED}+unprepared+captures.count{it.state in setOf("PENDING","COMPILING")}+refs.count{it.state!=NodusReadiness.AVAILABLE && it.state!=NodusReadiness.ERROR},
             (conflictIds+conflicts.filter{it.state=="pending"}.map{it.conflictId}).size,
             (if(state.lastError!=null)1 else 0)+captures.count{it.state=="BLOCKED"}+refs.count{it.state==NodusReadiness.ERROR}+blobs.count{it.state==NodusReadiness.ERROR}+retainedDrafts,
-            operations.count{it.state==NodusOutboxState.UNKNOWN},issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList())
+            operations.count{it.state==NodusOutboxState.UNKNOWN},issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList(),conflictsLoading)
     }
     private fun engine(id:String)=NodusCoordinator(db,id,{credentials.configuration()},http,bytes)
     suspend fun refreshConflicts():List<NodusConflictView> {
@@ -229,10 +247,13 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
     suspend fun conflictList():List<NodusConflictView> {
         val id=dao.integration()?.configuredConnectionId ?: return emptyList()
-        return dao.conflicts(id).map { record ->
-            if(isStoredHistoricalConflict(record.body)) NodusConflictView(record.conflictId,record.state,
+        val resolving=dao.operations(id).filter { it.state!=NodusOutboxState.RETIRED && it.path.startsWith("/api/v2/conflicts/") }
+            .map { it.path.split('/')[4] }.toSet()
+        return dao.conflicts(id).filter { it.state=="pending" }.map { record ->
+            val view=if(isStoredHistoricalConflict(record.body)) NodusConflictView(record.conflictId,record.state,
                 "Older sync conflict","This change was saved by an older Nodus version. Keep the current server version to close it.",historical=true)
             else conflictView(record.conflictId,record.state,NodusJson.decode(V2Conflict.serializer(),wireString(record.body)))
+            view.copy(resolutionPending=record.conflictId in resolving)
         }
     }
     private fun conflictView(id:String,state:String,conflict:V2Conflict):NodusConflictView {
@@ -244,6 +265,9 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val itemId=proposal.path.substringAfter("/items/","").substringBefore('/')
         val item=note?.items?.firstOrNull { it.id==itemId }
         fun <T> value(field:WireField<T>):T?=(field as? WireField.Present<T>)?.value
+        val details=conflictDetails(conflict)
+        if(details.fieldCount>1 && (proposal.input is V2EditNote || proposal.input is V2ItemEdit))
+            return NodusConflictView(id,state,"Changes in $noteName","Review all fields changed by this proposal.",details.proposed,details.current)
         return when(val input=proposal.input) {
             is V2ItemEdit -> {
                 val text=value(input.text)
@@ -254,7 +278,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                     checked!=null -> NodusConflictView(id,state,"Checklist item in $noteName",
                         "The item status was changed in two places. Choose which status to keep.",
                         if(checked)"Completed" else "Not completed",item?.let { if(it.checked)"Completed" else "Not completed" })
-                    else -> NodusConflictView(id,state,"Checklist change in $noteName","Choose which version to keep.")
+                    else -> NodusConflictView(id,state,"Checklist change in $noteName","Choose which version to keep.",details.proposed,details.current)
                 }
             }
             is V2Toggle -> NodusConflictView(id,state,"Checklist item in $noteName",
@@ -268,7 +292,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                         "The title was changed in two places. Choose which title to keep.",title,note?.title)
                     text!=null -> NodusConflictView(id,state,"Note text in $noteName",
                         "The note was changed in two places. Choose which text to keep.",text,note?.text)
-                    else -> NodusConflictView(id,state,"Note settings in $noteName","Choose which version to keep.")
+                    else -> NodusConflictView(id,state,"Note settings in $noteName","Choose which version to keep.",details.proposed,details.current)
                 }
             }
             is V2OrganizationEdit -> {
@@ -276,7 +300,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                 NodusConflictView(id,state,"Name changed in two places","Choose which name to keep.",input.name,currentName)
             }
             else -> NodusConflictView(id,state,"Sync conflict in $noteName",
-                "A saved change conflicts with a newer server version. Choose which version to keep.")
+                "A saved change conflicts with a newer server version. Choose which version to keep.",details.proposed,details.current)
         }
     }
     suspend fun resolve(conflictId:String,apply:Boolean,confirmed:Boolean) {
@@ -322,12 +346,14 @@ class NodusController internal constructor(private val db:AppDatabase,private va
             if(apply) {
                 val response=http.get(config,"/api/v2/${parts[3]}/${parts[4]}")
                 val revision=if(v2NoteCreate && response.status==404) "0" else {
+                    require(response.status!=404) { "conflict_target_deleted" }
                     require(response.status==200)
                     when(type) {
                         NodusResourceType.NOTE -> NodusJson.decode(V2Note.serializer(),wireString(response.body)).let { note ->
                             require(note.id==parts[4])
+                            require(note.state!=NoteState.PURGED) { "conflict_target_deleted" }
                             if(parts.getOrNull(5)=="items" && parts.getOrNull(6)!=null && operation.method in setOf("PATCH","DELETE"))
-                                note.items.single { it.id==parts[6] }.revision
+                                requireNotNull(note.items.singleOrNull { it.id==parts[6] && !it.deleted }) { "conflict_target_deleted" }.revision
                             else note.revision
                         }
                         NodusResourceType.TAG -> NodusJson.decode(V2Tag.serializer(),wireString(response.body)).also{require(it.id==parts[4])}.revision
@@ -335,7 +361,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                         else -> NodusJson.decode(V2Blob.serializer(),wireString(response.body)).also{require(it.id==parts[4])}.revision
                     }
                 }
-                val mapped=if(v2NoteCreate) retainTarget() else requireNotNull(root) { "unmapped_conflict_requires_review" }
+                val mapped=retainTarget()
                 require(bridge.active()?.credentialEpoch==config.credentialEpoch)
                 engine(id).applyConflict(mapped.mappingId,conflictId,revision)
             } else {

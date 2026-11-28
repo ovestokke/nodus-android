@@ -20,10 +20,10 @@ import java.util.UUID
 @Config(manifest = Config.NONE, sdk = [28])
 class NodusMigration5To6Test {
     private val tables = listOf("notes", "notebooks", "tags", "note_tags", "reminders", "cloud_ids")
-    private fun createV5(context: Context, name: String): SupportSQLiteOpenHelper {
-        val schema = javaClass.classLoader!!.getResourceAsStream("org.qosp.notes.data.AppDatabase/5.json")!!.bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject["database"]!!.jsonObject }
+    private fun createV5(context: Context, name: String, version: Int = 5): SupportSQLiteOpenHelper {
+        val schema = javaClass.classLoader!!.getResourceAsStream("org.qosp.notes.data.AppDatabase/$version.json")!!.bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject["database"]!!.jsonObject }
         return FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
-            .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+            .callback(object : SupportSQLiteOpenHelper.Callback(version) {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     schema["entities"]!!.jsonArray.forEach { element ->
                         val table = element.jsonObject
@@ -54,10 +54,16 @@ class NodusMigration5To6Test {
         db.execSQL("INSERT INTO cloud_ids VALUES (1,11,99,'NEXTCLOUD','etag',1,1,'remote'), (2,11,NULL,'FILE_STORAGE',NULL,0,0,'content://tree'), (3,12,NULL,NULL,NULL,0,0,NULL)")
     }
     private fun rows(db: SupportSQLiteDatabase, table: String): List<List<String?>> = db.query("SELECT * FROM `$table` ORDER BY rowid").use { cursor ->
-        buildList { while (cursor.moveToNext()) add((0 until cursor.columnCount).map { if (cursor.isNull(it)) null else cursor.getString(it) }) }
+        buildList { while (cursor.moveToNext()) add((0 until cursor.columnCount).map {
+            when(cursor.getType(it)) {
+                android.database.Cursor.FIELD_TYPE_NULL -> null
+                android.database.Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(it).joinToString("") { byte -> "%02x".format(byte) }
+                else -> cursor.getString(it)
+            }
+        }) }
     }
 
-    @Test fun seededV5PreservesEveryColumnRelationAndLegacyMappingAndRoomValidatesV6() {
+    @Test fun seededV5PreservesEveryColumnRelationAndLegacyMappingAndRoomValidatesCurrentSchema() {
         val context = RuntimeEnvironment.getApplication() as Context
         val name = "migration-${UUID.randomUUID()}"
         val helper = createV5(context, name)
@@ -67,10 +73,10 @@ class NodusMigration5To6Test {
         val oldSchema = rows(old, "sqlite_master").filter { it[1] in tables || it[2] in tables }
         helper.close()
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_5_6).allowMainThreadQueries().setJournalMode(RoomDatabase.JournalMode.TRUNCATE).build()
+            .addMigrations(AppDatabase.MIGRATION_5_6,AppDatabase.MIGRATION_6_7).allowMainThreadQueries().setJournalMode(RoomDatabase.JournalMode.TRUNCATE).build()
         try {
             val db = migrated.openHelper.writableDatabase // Room performs generated schema validation.
-            assertEquals(6, db.version)
+            assertEquals(7, db.version)
             db.query("SELECT COUNT(*) FROM nodus_integration").use { assertTrue(it.moveToFirst()); assertEquals(0,it.getInt(0)) }
             db.query("SELECT COUNT(*) FROM nodus_captures").use { assertTrue(it.moveToFirst()); assertEquals(0,it.getInt(0)) }
             tables.forEach { table ->
@@ -112,6 +118,33 @@ class NodusMigration5To6Test {
         } finally { migrated.close(); context.deleteDatabase(name) }
     }
 
+    @Test fun v6MigrationPreservesEvidenceAndQueuesPreviouslyDiscardedLocalDrafts() {
+        val context=RuntimeEnvironment.getApplication() as Context
+        val name="resolution-migration-${UUID.randomUUID()}"
+        val helper=createV5(context,name,6)
+        val old=helper.writableDatabase
+        old.execSQL("INSERT INTO nodus_mappings VALUES('c','root','NOTE','','n','local',11,0),('c','child','ITEM','n','i','task',0,0)")
+        old.execSQL("INSERT INTO nodus_tracking VALUES('c','root',2,'1',X'0102')")
+        old.execSQL("INSERT INTO nodus_outbox VALUES('c','op','op','child',1,'v2','PATCH','/api/v2/notes/n/items/i','application/json',X'0304',NULL,NULL,NULL,'d','r','e','RETIRED')")
+        old.execSQL("INSERT INTO nodus_evidence VALUES('c','e','op','epoch','CONFLICT',409,X'0506','clash',NULL,NULL,NULL,NULL,NULL)")
+        old.execSQL("INSERT INTO nodus_conflicts VALUES('c','clash','discarded','',X'0708')")
+        val retained=listOf("nodus_mappings","nodus_outbox","nodus_evidence","nodus_conflicts").associateWith { rows(old,it) }
+        helper.close()
+        val migrated=Room.databaseBuilder(context,AppDatabase::class.java,name)
+            .addMigrations(AppDatabase.MIGRATION_6_7).allowMainThreadQueries().build()
+        try {
+            val db=migrated.openHelper.writableDatabase
+            assertEquals(7,db.version)
+            retained.forEach { (table,before) ->
+                val after=rows(db,table)
+                assertEquals(before,if(table=="nodus_conflicts")after.map { it.dropLast(1) } else after)
+            }
+            db.query("SELECT baseRevision,baseBody,projectionPending FROM nodus_tracking WHERE mappingId='root'").use {
+                assertTrue(it.moveToFirst());assertEquals("1",it.getString(0));assertArrayEquals(byteArrayOf(1,2),it.getBlob(1));assertEquals(1,it.getInt(2))
+            }
+        } finally {migrated.close();context.deleteDatabase(name)}
+    }
+
     @Test fun failedMigrationRollsBackNewTablesAndKeepsSeededV5Data() {
         val context = RuntimeEnvironment.getApplication() as Context
         val name = "rollback-${UUID.randomUUID()}"
@@ -121,7 +154,7 @@ class NodusMigration5To6Test {
         val before = tables.associateWith { rows(db, it) }
         helper.close()
         val failing = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .allowMainThreadQueries().addMigrations(object : androidx.room.migration.Migration(5, 6) {
+            .allowMainThreadQueries().addMigrations(object : androidx.room.migration.Migration(5, 7) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     AppDatabase.MIGRATION_5_6.migrate(db)
                     db.execSQL("INSERT INTO nonexistent VALUES (1)")

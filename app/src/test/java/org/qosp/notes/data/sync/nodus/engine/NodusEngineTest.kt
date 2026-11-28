@@ -28,6 +28,7 @@ internal class FakeNodusTransport : NodusEngineTransport {
     var capabilitiesBody=NodusFixtures.capabilities
     val pages = ArrayDeque<V2Changes>()
     val conflictPages = ArrayDeque<V2Conflicts>()
+    val targets = mutableMapOf<String,NodusHttpResult>()
     var sendHandler: suspend (NodusOutbox) -> NodusHttpResult = { op ->
         val path = op.path.split('/')
         receipt(path[3].dropLast(1), path[4], "2")
@@ -38,7 +39,7 @@ internal class FakeNodusTransport : NodusEngineTransport {
             "/api/v2/capabilities" -> NodusHttpResult(200, capabilitiesBody.toByteArray())
             "/api/v2/changes" -> NodusHttpResult(200, NodusJson.encode(V2Changes.serializer(), pages.removeFirst()).toByteArray())
             "/api/v2/conflicts" -> NodusHttpResult(200, NodusJson.encode(V2Conflicts.serializer(), conflictPages.removeFirst()).toByteArray())
-            else -> error("Unexpected read")
+            else -> targets[path] ?: error("Unexpected read")
         }
     }
     override suspend fun send(configuration: NodusConfiguration, operation: NodusOutbox): NodusHttpResult {
@@ -127,7 +128,7 @@ class NodusEngineTest {
         dao.addMappings("c",listOf(NodusMapping("c","root",NodusResourceType.NOTE,"","n","local-lifetime",11)))
         val tag=NodusJson.decode(V2Tag.serializer(),NodusFixtures.tag).copy(id="t",revision="2",name=" duplicated ")
         val notebook=V2Notebook("book"," duplicated ","3",tag.created,tag.updated,false)
-        val note=remote("4").copy(kind=NoteKind.TEXT,title="  title\n",text="# raw\n![inline](content://verbatim)",archived=true,pinned=true,hidden=true,markdownEnabled=false,color=NoteColor.CYAN,
+        val note=remote("4").copy(kind=NoteKind.TEXT,title="\uFEFF\uFEFF  title\n",text="\uFEFF# raw\n![inline](content://verbatim)",archived=true,pinned=true,hidden=true,markdownEnabled=false,color=NoteColor.CYAN,
             state=NoteState.TRASH,trashedAt="2001-01-01T00:00:00.123456789Z",sourceTrashedAt="1999-01-01T00:00:00.987654321Z",
             authoredAt="1998-01-01T00:00:00.123456789Z",editedAt="2000-01-01T00:00:00.987654321Z",tagIds=listOf("t"),notebookId="book",
             reminders=listOf(V2Reminder("r1","old named intent","1999-01-01T00:00:00.123456789Z",false),V2Reminder("r2","second","1998-01-01T00:00:00Z",false)),primaryReminderId="r2",
@@ -349,7 +350,7 @@ class NodusEngineTest {
         return operation to conflict
     }
 
-    @Test fun discardResolvesProposalOnlyAndRetainsBlockedDraftAndExactEvidence(): Unit = runBlocking {
+    @Test fun discardProjectsCurrentVersionAndRetainsExactDraftEvidence(): Unit = runBlocking {
         val (original,conflict)=conflictedDraft()
         val engine=engine()
         val discard=engine.discardConflict(root().mappingId,"clash")
@@ -361,8 +362,8 @@ class NodusEngineTest {
         engine.discoverConflicts(refresh=true)
         assertEquals("discarded",dao.conflict("c","clash")!!.state)
         assertEquals("0",fake.gets.last { it.path.endsWith("conflicts") }.query["after"])
-        assertTrue(engine.projectPending().blocked.any { it.reason=="conflicted_local_draft" })
-        assertEquals("rejected draft",local().title)
+        assertTrue(engine.projectPending().blocked.isEmpty())
+        assertEquals("remote",local().title)
         assertArrayEquals(original.body,dao.outbox("c",original.operationId)!!.body)
         assertEquals(NodusEvidenceKind.CONFLICT,dao.latestEvidence("c",original.operationId)!!.kind)
     }
@@ -382,6 +383,100 @@ class NodusEngineTest {
         assertEquals("authoritative applied",local().title)
         assertEquals("9002",dao.tracking("c",root().mappingId)!!.baseRevision)
         assertArrayEquals(original.body,dao.outbox("c",original.operationId)!!.body)
+    }
+
+    @Test fun discardRestoresCanonicalVersionEvenWhenItsRevisionDidNotChange(): Unit = runBlocking {
+        bootstrap()
+        val engine=engine()
+        val original=engine.planning.enqueue(root().mappingId,local().copy(title="rejected")) { V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("rejected")) }
+        fake.sendHandler={ FakeNodusTransport.clash() };engine.drain()
+        val op=dao.outbox("c",original)!!
+        val proposal=V2Proposal.Native("v2",op.method,op.path,NodusJson.decode(V2EditNote.serializer(),wireString(op.body!!)),wireString(op.body))
+        fake.conflictPages.add(V2Conflicts(listOf(V2Conflict("clash",ConflictState.PENDING,"","deleted_dependency",proposal,remote())),"2","2",false))
+        engine.discoverConflicts()
+        engine.discardConflict(root().mappingId,"clash")
+        fake.sendHandler={ NodusHttpResult(200,"""{"conflictId":"clash","revision":"3","state":"discarded"}""".toByteArray()) }
+        engine.drain()
+        assertEquals(1,dao.projectionBacklog("c"))
+        assertEquals(1,engine.projectPending().applied)
+        assertEquals("original",local().title)
+        assertEquals("1",dao.tracking("c",root().mappingId)!!.baseRevision)
+        assertEquals(0,engine.projectPending().examined)
+        val next=engine.planning.enqueue(root().mappingId) { V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("new edit after discard")) }
+        assertNotNull(dao.outbox("c",next))
+        fake.sendHandler={ FakeNodusTransport.receipt("note","n","4") }
+        engine.drain()
+        assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",next)!!.state)
+    }
+
+    @Test fun remoteApplyRequiresPostResolutionReadAndDoesNotForgeAnOwnReceipt(): Unit = runBlocking {
+        val (_,conflict)=conflictedDraft()
+        val applied=remote("9002").copy(title="applied elsewhere")
+        fake.targets["/api/v2/notes/n"]=NodusHttpResult(200,NodusJson.encode(V2Note.serializer(),applied).toByteArray())
+        fake.conflictPages.add(V2Conflicts(listOf(V2Conflict("clash",ConflictState.APPLIED,"",conflict.reason,conflict.operation,conflict.snapshot)),"9000","9000",false))
+        engine().discoverConflicts(refresh=true)
+        assertEquals("9002",dao.conflict("c","clash")!!.resolutionRevision)
+        assertEquals("3",dao.cursor("c","v2",NodusStream.CHANGES)!!.cursor)
+        assertNull(dao.maximumAcknowledgedRevision("c",NodusResourceType.NOTE,"n"))
+        assertTrue(engine().projectPending().blocked.isEmpty())
+        assertEquals("applied elsewhere",local().title)
+    }
+
+    @Test fun sameItemEditsContinueAcrossConflictApplyAndItsResolutionIntent(): Unit = runBlocking {
+        bootstrap()
+        val engine=engine()
+        val child=dao.mappingByWire("c",NodusResourceType.ITEM,"a","n")!!
+        val original=engine.planning.enqueue(child.mappingId) { V2ItemEdit(it.deviceId,it.requestId,it.revision,text=WireField.Present("proposal")) }
+        fake.sendHandler={ FakeNodusTransport.clash() };engine.drain()
+        val op=dao.outbox("c",original)!!
+        val proposal=V2Proposal.Native("v2",op.method,op.path,NodusJson.decode(V2ItemEdit.serializer(),wireString(op.body!!)),wireString(op.body))
+        fake.conflictPages.add(V2Conflicts(listOf(V2Conflict("clash",ConflictState.PENDING,"","revision_mismatch",proposal,remote("2"))),"3","3",false))
+        engine.discoverConflicts()
+        val later=engine.planning.enqueue(child.mappingId) { V2Toggle(it.deviceId,it.requestId,it.revision,true) }
+        engine.applyConflict(root().mappingId,"clash","2")
+        var revision=3
+        fake.sendHandler={ FakeNodusTransport.receipt("note","n",(++revision).toString()) }
+        engine.drain();engine.drain()
+        assertEquals(JsonPrimitive("4"),body(dao.outbox("c",later)!!)["expectedRevision"])
+        val last=engine.planning.enqueue(child.mappingId) { V2ItemEdit(it.deviceId,it.requestId,it.revision,text=WireField.Present("last")) }
+        engine.drain()
+        assertEquals(JsonPrimitive("5"),body(dao.outbox("c",last)!!)["expectedRevision"])
+        assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",last)!!.state)
+    }
+
+    @Test fun resolutionReceiptClosesReviewImmediatelyAndStaleDiscoveryCannotReopenIt(): Unit = runBlocking {
+        val (_,conflict)=conflictedDraft()
+        val engine=engine()
+        engine.applyConflict(root().mappingId,"clash","3")
+        fake.sendHandler={ FakeNodusTransport.receipt("note","n","9002") }
+        engine.drain()
+        assertEquals("applied",dao.conflict("c","clash")!!.state)
+        fake.conflictPages.add(V2Conflicts(listOf(conflict),"9000","9000",false))
+        engine.discoverConflicts(refresh=true)
+        assertEquals("applied",dao.conflict("c","clash")!!.state)
+    }
+
+    @Test fun laterMetadataEditContinuesAfterExplicitConflictApply(): Unit = runBlocking {
+        conflictedDraft()
+        val engine=engine()
+        val next=engine.planning.enqueue(root().mappingId) { V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("later edit")) }
+        assertNull(dao.outbox("c",next))
+        val apply=engine.applyConflict(root().mappingId,"clash","3")
+        fake.sendHandler={ FakeNodusTransport.receipt("note","n",if(it.operationId==apply)"9002" else "9003") }
+        engine.drain();engine.drain()
+        assertEquals(JsonPrimitive("9002"),body(dao.outbox("c",next)!!)["expectedRevision"])
+        assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",next)!!.state)
+    }
+
+    @Test fun laterEditAfterDiscardKeepsFrozenExpectationAndDoesNotSilentlyRebase(): Unit = runBlocking {
+        conflictedDraft()
+        val engine=engine()
+        val next=engine.planning.enqueue(root().mappingId) { V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("later edit")) }
+        val discard=engine.discardConflict(root().mappingId,"clash")
+        fake.sendHandler={ if(it.operationId==discard) NodusHttpResult(200,"""{"conflictId":"clash","revision":"9001","state":"discarded"}""".toByteArray()) else FakeNodusTransport.clash("later-clash","9002") }
+        engine.drain();engine.drain()
+        assertEquals(JsonPrimitive("1"),body(dao.outbox("c",next)!!)["expectedRevision"])
+        assertEquals("later-clash",dao.operationConflicts("c",next).single().conflictId)
     }
 
     @Test fun drainQuarantinesRetainedHistoricalApplyWithoutSendingIt(): Unit = runBlocking {
@@ -661,7 +756,7 @@ class NodusEngineTest {
         assertEquals("2",dao.cursor("c","v2",NodusStream.CHANGES)!!.cursor)
     }
 
-    @Test fun continuationCannotBypassRetryAfterAndEndWrapReplaysOriginalExactBytes(): Unit = runBlocking {
+    @Test fun continuationCannotBypassRetryAfterAndResumesOriginalBeforeLaterRow(): Unit = runBlocking {
         bootstrap(); val engine=engine()
         val original=engine.planning.enqueue(root().mappingId) { V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("first")) }
         val bytes=dao.outbox("c",original)!!.body!!.clone()
@@ -675,13 +770,14 @@ class NodusEngineTest {
         clock=61001
         fake.sendHandler={ op -> FakeNodusTransport.receipt("note",op.path.split('/')[4],"2") }
         var result=engine().drain(1,10,waiting.queueContinuation!!)
-        assertEquals("/api/v2/notes/${dao.mapping("c",later)!!.wireId}",fake.sent.last().path)
-        result=engine().drain(1,10,result.queueContinuation!!)
-        assertTrue(result.queueScanComplete && result.hasMore)
-        engine().drain(1,10,result.queueContinuation!!)
         assertEquals(original,fake.sent.last().operationId)
         assertArrayEquals(bytes,fake.sent.last().body)
         assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",original)!!.state)
+        result=engine().drain(1,10,result.queueContinuation!!)
+        assertEquals("/api/v2/notes/${dao.mapping("c",later)!!.wireId}",fake.sent.last().path)
+        result=engine().drain(1,10,result.queueContinuation!!)
+        assertTrue(result.queueScanComplete && !result.hasMore)
+        assertEquals(3,fake.sent.size)
     }
 
     @Test fun preallocatedReminderCreateAckPullBindsOnceAndExplicitDetachStaysBlocked(): Unit = runBlocking {

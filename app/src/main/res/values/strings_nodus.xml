@@ -63,4 +63,192 @@
     <string name="nodus_conflict_proposed">Proposed change</string>
     <string name="nodus_conflict_current">Current version</string>
     <string name="nodus_no_conflicts">No conflicts need review</string>
+    <string name="nodus_conflict_waiting">Your choice is saved and waiting to sync. Use Sync now to retry if the phone is offline.</string>
+    <string name="nodus_conflict_paused">Resume synchronization with this connection before choosing a version.</string>
+    <string name="nodus_conflict_deleted">This resource was deleted and the proposed change cannot be applied. Keep the current version to close this conflict.</string>
+    <string name="nodus_conflicts_loading">Conflict details have not finished downloading. Sync now, then open review again.</string>
+    <string name="nodus_image_unavailable">Image unavailable</string>
+    <string name="nodus_asset_unavailable">This file is missing, not downloaded, or no longer attached to this note.</string>
+    <string name="nodus_asset_exported">File saved</string>
+    <string name="nodus_asset_export_failed">The file could not be saved. The retained original is unchanged.</string>
+    <string name="nodus_attachment_details">Attachment details</string>
+    <string name="nodus_attachment_filename">Filename</string>
+    <string name="nodus_attachment_order">Order attachments</string>
+    <string name="nodus_attachment_drafts">Saved attachment drafts</string>
+    <string name="nodus_attachment_no_drafts">No saved attachment drafts</string>
+    <string name="nodus_attachment_unreadable">Unreadable saved draft. It has not been deleted. Export it before starting a separate draft.</string>
+    <string name="nodus_attachment_confirmed">This submitted version was confirmed. Review the current version before starting a separate draft.</string>
+    <string name="nodus_attachment_input_invalid">The filename or description exceeds server limits. Shorten the input and try again; your draft is retained.</string>
+    <string name="nodus_attachment_draft_scope">%1$s · observed version %2$s</string>
+    <string name="nodus_attachment_local">Draft kept on this device. Save waits for server confirmation.</string>
+    <string name="nodus_attachment_storing">Keeping input on this device…</string>
+    <string name="nodus_attachment_not_saved">The latest input could not be kept on this device. Export it before closing.</string>
+    <string name="nodus_attachment_waiting">Request retained. Waiting for server confirmation. You can close and keep the draft.</string>
+    <string name="nodus_attachment_unknown">Outcome unknown. The original request is retained; retrying keeps the same request.</string>
+    <string name="nodus_attachment_version_changed">The server version changed. This draft keeps its original expected version. Review the current version to start a separate draft.</string>
+    <string name="nodus_attachment_newer">An earlier version was confirmed. Newer input is still a draft. Review the current version before making another request.</string>
+    <string name="nodus_attachment_readonly">The connection or attachment changed. This saved draft is read-only. Export it or review the current version.</string>
+    <string name="nodus_attachment_conflict">The server reported a conflict. The draft is retained. Review conflicts in synchronization settings.</string>
+    <string name="nodus_attachment_review">The request needs review. Reconnect or check synchronization settings; the draft is retained.</string>
+    <string name="nodus_attachment_earlier">An earlier change must finish or be reviewed first. This draft keeps its original expected version.</string>
+    <string name="nodus_attachment_changed">Input changed before preparation, or another editor changed this draft. Nothing was replaced. Keep or export your input and try again.</string>
+    <string name="nodus_attachment_snapshot">Waiting for current note and attachment data. The original expected version is kept.</string>
+    <string name="nodus_attachment_failed">This action did not finish. Input and any prepared request are retained.</string>
+    <string name="nodus_attachment_close">Close</string>
+    <string name="nodus_attachment_keep">Close and keep draft</string>
+    <string name="nodus_attachment_retry">Retry original request</string>
+    <string name="nodus_attachment_export">Export draft</string>
+    <string name="nodus_attachment_exported">Draft exported</string>
+    <string name="nodus_attachment_export_failed">Export failed. Keep this editor open; the retained draft has not been deleted.</string>
+    <string name="nodus_attachment_start_new">Review current version</string>
+    <string name="nodus_attachment_new_warning">Start a separate draft from the current server version? This saved draft stays available. Its input is not copied or rebased. Pending or unknown requests still block sending.</string>
+    <string name="nodus_attachment_new_confirm">Start separate draft</string>
+    <string name="nodus_attachment_move_up">Move up</string>
+    <string name="nodus_attachment_move_down">Move down</string>
+    <string name="nodus_attachment_move_help">Tap an attachment to move it. Save submits the complete live-reference order.</string>
+    <string name="nodus_attachment_insert">Insert ready attachment</string>
+    <string name="nodus_attachment_no_ready">No ready attachments are available for this note.</string>
+    <string name="nodus_attachment_image">Insert image</string>
+    <string name="nodus_attachment_link">Insert file link</string>
+    <string name="nodus_attachment_url">Image URL</string>
+    <string name="nodus_attachment_insert_changed">The source, selection, connection or attachment changed. Nothing was inserted; choose again.</string>
+    <string name="nodus_source_export">Export source snapshot</string>
+    <string name="nodus_source_editor_provenance">Export an exact UTF-8 snapshot of the current editor text? This does not save or synchronize the note.</string>
+    <string name="nodus_source_room_provenance">Export an exact UTF-8 snapshot of the text last stored on this device? This does not synchronize the note.</string>
+    <string name="nodus_source_export_confirm">Choose destination</string>
+    <string name="nodus_source_exported">Source snapshot exported</string>
+    <string name="nodus_source_cancelled">Export cancelled. Source and snapshots are unchanged.</string>
+    <string name="nodus_source_unavailable">The export snapshot is unavailable. Nothing was written. Source and drafts are unchanged; start a new export.</string>
+    <string name="nodus_source_capture_failed">The source snapshot could not be kept or encoded exactly as UTF-8. Source and drafts are unchanged.</string>
+    <string name="nodus_source_write_failed">Export did not finish. A partial destination document may remain; check it in the selected provider. Source and snapshots are unchanged. Nothing was deleted as cleanup.</string>
+    <string name="nodus_editor_local_save_failed">Could not finish saving on this device. Your changes are still in this editor.</string>
+    <plurals name="nodus_delete_forever_title">
+        <item quantity="one">Delete this note forever?</item>
+        <item quantity="other">Delete %d notes forever?</item>
+    </plurals>
+    <string name="nodus_delete_forever_action">Delete forever</string>
+    <string name="nodus_delete_forever_message">This cannot be undone. Synced notes will also be removed from your Nodus server when syncing can finish.</string>
+    <string name="nodus_delete_forever_local_message">This permanently deletes the selected notes. This cannot be undone.</string>
+    <string name="nodus_delete_some_kept">Some notes were kept because they changed or could not be deleted. Review them before trying again.</string>
+    <string name="nodus_delete_bin_empty">The bin is already empty.</string>
+    <string name="nodus_delete_reminders_pending">Notes were deleted. Reminder cleanup is still pending.</string>
+    <plurals name="nodus_notes_trashed">
+        <item quantity="one">Moved %d note to the bin.</item>
+        <item quantity="other">Moved %d notes to the bin.</item>
+    </plurals>
+    <plurals name="nodus_notes_restored">
+        <item quantity="one">Restored %d note.</item>
+        <item quantity="other">Restored %d notes.</item>
+    </plurals>
+    <plurals name="nodus_lifecycle_notes_kept">
+        <item quantity="one">%d note was kept here.</item>
+        <item quantity="other">%d notes were kept here.</item>
+    </plurals>
+    <plurals name="nodus_trash_failed">
+        <item quantity="one">Could not move this note to the bin.</item>
+        <item quantity="other">Could not move these notes to the bin.</item>
+    </plurals>
+    <plurals name="nodus_restore_failed">
+        <item quantity="one">Could not restore this note.</item>
+        <item quantity="other">Could not restore these notes.</item>
+    </plurals>
+    <string name="nodus_lifecycle_reminders_pending">Reminder updates are still pending.</string>
+    <string name="nodus_lifecycle_interrupted">The update was interrupted. Some changes may already be saved on this device.</string>
+    <plurals name="nodus_notes_archived">
+        <item quantity="one">%d note archived on this device.</item>
+        <item quantity="other">%d notes archived on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_unarchived">
+        <item quantity="one">%d note unarchived on this device.</item>
+        <item quantity="other">%d notes unarchived on this device.</item>
+    </plurals>
+    <plurals name="nodus_archive_failed">
+        <item quantity="one">Could not archive this note on this device.</item>
+        <item quantity="other">Could not archive these notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_unarchive_failed">
+        <item quantity="one">Could not unarchive this note on this device.</item>
+        <item quantity="other">Could not unarchive these notes on this device.</item>
+    </plurals>
+    <string name="nodus_notebook_choices_failed">Could not load notebooks on this device. Please try again.</string>
+    <plurals name="nodus_notes_moved_notebook">
+        <item quantity="one">%d note moved on this device.</item>
+        <item quantity="other">%d notes moved on this device.</item>
+    </plurals>
+    <plurals name="nodus_notebook_move_failed">
+        <item quantity="one">Could not move this note to the chosen notebook on this device. Your choice is still here.</item>
+        <item quantity="other">Could not move these notes to the chosen notebook on this device. Your choice is still here.</item>
+    </plurals>
+    <plurals name="nodus_notes_hidden">
+        <item quantity="one">%d note marked hidden on this device.</item>
+        <item quantity="other">%d notes marked hidden on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_shown">
+        <item quantity="one">%d note is no longer marked hidden on this device.</item>
+        <item quantity="other">%d notes are no longer marked hidden on this device.</item>
+    </plurals>
+    <plurals name="nodus_hide_failed">
+        <item quantity="one">Could not mark this note hidden on this device.</item>
+        <item quantity="other">Could not mark these notes hidden on this device.</item>
+    </plurals>
+    <plurals name="nodus_show_failed">
+        <item quantity="one">Could not remove the hidden mark from this note on this device.</item>
+        <item quantity="other">Could not remove the hidden mark from these notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_pinned">
+        <item quantity="one">%d note pinned on this device.</item>
+        <item quantity="other">%d notes pinned on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_unpinned">
+        <item quantity="one">%d note unpinned on this device.</item>
+        <item quantity="other">%d notes unpinned on this device.</item>
+    </plurals>
+    <plurals name="nodus_pin_failed">
+        <item quantity="one">Could not change this note’s pin on this device.</item>
+        <item quantity="other">Could not change these notes’ pins on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_compact_preview">
+        <item quantity="one">Compact preview set for %d note on this device.</item>
+        <item quantity="other">Compact preview set for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_notes_full_preview">
+        <item quantity="one">Full preview set for %d note on this device.</item>
+        <item quantity="other">Full preview set for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_compact_preview_failed">
+        <item quantity="one">Could not set compact preview for this note on this device.</item>
+        <item quantity="other">Could not set compact preview for these notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_full_preview_failed">
+        <item quantity="one">Could not set full preview for this note on this device.</item>
+        <item quantity="other">Could not set full preview for these notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_markdown_enabled">
+        <item quantity="one">Markdown enabled for %d note on this device.</item>
+        <item quantity="other">Markdown enabled for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_markdown_disabled">
+        <item quantity="one">Markdown disabled for %d note on this device.</item>
+        <item quantity="other">Markdown disabled for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_markdown_failed">
+        <item quantity="one">Could not change Markdown for this note on this device.</item>
+        <item quantity="other">Could not change Markdown for these notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_screen_flag_enabled">
+        <item quantity="one">Keep-screen-on setting saved for %d note on this device.</item>
+        <item quantity="other">Keep-screen-on setting saved for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_screen_flag_disabled">
+        <item quantity="one">Keep-screen-on setting cleared for %d note on this device.</item>
+        <item quantity="other">Keep-screen-on setting cleared for %d notes on this device.</item>
+    </plurals>
+    <plurals name="nodus_screen_flag_failed">
+        <item quantity="one">Could not change the keep-screen-on setting for this note on this device.</item>
+        <item quantity="other">Could not change the keep-screen-on setting for these notes on this device.</item>
+    </plurals>
+    <string name="private_description_failed">Could not save the description on this device. Your input is still here.</string>
+    <string name="private_description_interrupted">Saving was interrupted. The description may already be saved on this device. Your input is still here.</string>
+    <string name="private_description_newer">The earlier description was saved on this device. Your newer input is still here.</string>
+    <string name="private_description_target_changed">The attachment reference changed. Your input is still here. Copy it before closing and reopening the attachment.</string>
 </resources>

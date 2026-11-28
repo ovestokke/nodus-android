@@ -39,7 +39,8 @@ internal class NodusProjection(private val db: AppDatabase, private val connecti
             if (!allowed()) { blocked += ProjectionBlock(snapshot.resourceType,snapshot.wireId,"inactive_connection"); return@withTransaction }
             val map = dao.mappingByWire(connectionId, snapshot.resourceType, snapshot.wireId)
             val base = map?.let { dao.tracking(connectionId, it.mappingId) }
-            if (base?.baseRevision != null && decimalCompare(base.baseRevision, snapshot.revision) >= 0) return@withTransaction
+            if (base?.baseRevision != null && (decimalCompare(base.baseRevision, snapshot.revision) > 0 ||
+                    (base.baseRevision == snapshot.revision && !base.projectionPending))) return@withTransaction
             val reason = dirtyReason(snapshot.resourceType, snapshot.wireId, snapshot.revision)
             if (reason != null) {
                 blocked += ProjectionBlock(snapshot.resourceType, snapshot.wireId, reason)
@@ -98,7 +99,15 @@ internal class NodusProjection(private val db: AppDatabase, private val connecti
             val after = org.qosp.notes.data.sync.nodus.integration.localJson.decodeFromString(org.qosp.notes.data.sync.nodus.integration.LocalGraph.serializer(), capture.afterBody)
             val row = dao.mappingByWire(connectionId, type, wireId)?.localRowId
             val changed = when (type) {
-                NodusResourceType.NOTE -> before.notes.firstOrNull { it.id == row } != after.notes.firstOrNull { it.id == row }
+                NodusResourceType.NOTE -> if(before.version==2 && after.version==2) {
+                    val rows=(before.lifetimes+after.lifetimes).filter { it.wireId==wireId }.map { it.noteId }.toSet()
+                    rows.any { id -> before.notes.firstOrNull { it.id==id } != after.notes.firstOrNull { it.id==id } || before.lifetime(id)!=after.lifetime(id) }
+                } else {
+                    // Legacy row IDs cannot assert ownership of an explicitly new lifetime.
+                    val mapping=dao.mappingByWire(connectionId,type,wireId)
+                    mapping!=null && !mapping.localKey.startsWith("enrollment:") && if(row==null) before.notes!=after.notes
+                    else before.notes.firstOrNull { it.id == row } != after.notes.firstOrNull { it.id == row }
+                }
                 NodusResourceType.TAG -> before.tags.firstOrNull { it.id == row } != after.tags.firstOrNull { it.id == row }
                 NodusResourceType.NOTEBOOK -> before.notebooks.firstOrNull { it.id == row } != after.notebooks.firstOrNull { it.id == row }
                 else -> false
@@ -114,9 +123,10 @@ internal class NodusProjection(private val db: AppDatabase, private val connecti
             for (operation in operations) {
                 if (operation.state != NodusOutboxState.RETIRED) return "pending_or_unknown_operation"
                 for (evidence in dao.operationConflicts(connectionId, operation.operationId)) {
-                    val apply = dao.resolutionReceipt(connectionId, "/api/v2/conflicts/${evidence.conflictId}/apply") ?: return "conflicted_local_draft"
-                    val receipt = NodusJson.decode(V2Receipt.serializer(), wireString(requireNotNull(apply.body)))
-                    if (decimalCompare(incomingRevision, receipt.revision) < 0) return "awaiting_applied_snapshot"
+                    val conflictId = evidence.conflictId ?: return "conflicted_local_draft"
+                    if (conflictDiscarded(dao, connectionId, conflictId)) continue
+                    val revision = conflictAppliedRevision(dao, connectionId, conflictId) ?: return "conflicted_local_draft"
+                    if (decimalCompare(incomingRevision, revision) < 0) return "awaiting_applied_snapshot"
                 }
             }
         }
@@ -150,12 +160,14 @@ internal class NodusProjection(private val db: AppDatabase, private val connecti
 
     private suspend fun projectNote(snapshot: NodusSnapshot, existing: NodusMapping?, proofs: Map<String, NodusVerifiedFile>): String? {
         val remote = NodusJson.decode(V2Note.serializer(), wireString(snapshot.body))
+        NodusNoteText.encode(remote.title, remote.text) // Validate original fields before placeholder/child/relation writes.
+        db.noteDao.checkNodusTextStorage() // Same projection writer transaction, including a new local row.
         if (existing?.localRowDetached == true) return "detached_local_mapping"
         val local = existing?.localRowId?.let { db.noteDao.getById(it).first() }
         if (local?.isLocalOnly == true) return "private_local_fork"
         if (remote.state == NoteState.PURGED) {
             // A clean projection is hidden, not treated as a local retention/byte-GC command.
-            if (local != null) db.noteDao.update(local.copy(isDeleted = true, isHidden = true).toEntity())
+            if (local != null) db.noteDao.updateNodusPreservingText(local.copy(isDeleted = true, isHidden = true).toEntity())
             val root = existing ?: incomingMapping(NodusResourceType.NOTE, remote.id, "", null)
             dao.recordProjectionBase(NodusTracking(connectionId, root.mappingId, dao.tracking(connectionId, root.mappingId)?.generation ?: 0, remote.revision, snapshot.body))
             return null

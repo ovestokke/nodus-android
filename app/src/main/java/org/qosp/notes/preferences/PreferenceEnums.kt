@@ -13,10 +13,13 @@ enum class LayoutMode(override val nameResource: Int) : HasNameResource, EnumPre
     LIST(R.string.preferences_layout_mode_list),
 }
 
-enum class ThemeMode(override val nameResource: Int, val mode: Int) : HasNameResource, EnumPreference by key("theme_mode") {
-    SYSTEM(R.string.preferences_theme_mode_system, AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) { override val isDefault = true },
-    DARK(R.string.preferences_theme_mode_dark, AppCompatDelegate.MODE_NIGHT_YES),
+enum class ThemeMode(override val nameResource: Int, val mode: Int, val paletteStyle: Int? = null) : HasNameResource, EnumPreference by key("theme_mode") {
+    SYSTEM(R.string.nodus_appearance_system, AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) { override val isDefault = true },
     LIGHT(R.string.preferences_theme_mode_light, AppCompatDelegate.MODE_NIGHT_NO),
+    DARK(R.string.preferences_theme_mode_dark, AppCompatDelegate.MODE_NIGHT_YES),
+    CATPPUCCIN(R.string.nodus_appearance_catppuccin, AppCompatDelegate.MODE_NIGHT_YES, R.style.NodusAppearanceCatppuccin),
+    NORD(R.string.nodus_appearance_nord, AppCompatDelegate.MODE_NIGHT_YES, R.style.NodusAppearanceNord),
+    DRACULA(R.string.nodus_appearance_dracula, AppCompatDelegate.MODE_NIGHT_YES, R.style.NodusAppearanceDracula),
 }
 
 enum class DarkThemeMode(override val nameResource: Int, val styleResource: Int?) : HasNameResource, EnumPreference by key("dark_theme_mode") {
@@ -28,7 +31,8 @@ enum class ColorScheme(
     override val nameResource: Int,
     val styleResource: Int,
 ) : HasNameResource, HasSupportRequirement, EnumPreference by key("color_scheme") {
-    BLUE(R.string.preferences_color_scheme_blue, R.style.Blue) { override val isDefault = true },
+    NODUS(R.string.nodus_appearance_default_accent, R.style.NodusAccent) { override val isDefault = true },
+    BLUE(R.string.preferences_color_scheme_blue, R.style.Blue),
     // These two lines below are correct, but must be prefixed due to already existing lines
     TRUE_RED(R.string.preferences_color_scheme_red, R.style.Red),
     TRUE_YELLOW(R.string.preferences_color_scheme_yellow, R.style.Yellow),
@@ -126,8 +130,8 @@ enum class FontSize(
 }
 
 enum class ShowFabChangeMode(override val nameResource: Int) : HasNameResource, EnumPreference by key("show_fab_change_mode") {
-    FAB(R.string.preferences_fab) { override val isDefault = true },
-    TOPBAR(R.string.preferences_top_bar),
+    FAB(R.string.preferences_fab),
+    TOPBAR(R.string.preferences_top_bar) { override val isDefault = true },
 }
 
 enum class GroupNotesWithoutNotebook(
@@ -147,8 +151,8 @@ enum class MoveCheckedItems(
 enum class DefaultEditorMode(
     override val nameResource: Int
 ) : HasNameResource, EnumPreference by key("default_editor_mode") {
-    VIEW(R.string.preferences_default_editor_mode_view) { override val isDefault = true },
-    EDIT(R.string.preferences_default_editor_mode_edit)
+    VIEW(R.string.preferences_default_editor_mode_view),
+    EDIT(R.string.preferences_default_editor_mode_edit) { override val isDefault = true }
 }
 
 enum class CloudService(override val nameResource: Int) : HasNameResource, EnumPreference by key("cloud_service") {

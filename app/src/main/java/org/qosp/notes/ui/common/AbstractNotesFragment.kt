@@ -31,6 +31,7 @@ import io.noties.markwon.Markwon
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.qosp.notes.R
+import org.qosp.notes.ui.ActivityViewModel
 import org.qosp.notes.data.model.Note
 import org.qosp.notes.data.sync.core.BaseResult
 import org.qosp.notes.data.sync.core.ServerNotSupported
@@ -41,13 +42,37 @@ import org.qosp.notes.ui.common.recycler.NoteRecyclerAdapter
 import org.qosp.notes.ui.common.recycler.NoteRecyclerListener
 import org.qosp.notes.ui.common.recycler.onBackPressedHandler
 import org.qosp.notes.ui.utils.collect
+import org.qosp.notes.ui.utils.navigateSafely
 import org.qosp.notes.ui.utils.liftAppBarOnScroll
 import org.qosp.notes.ui.utils.shareNote
 import org.qosp.notes.ui.utils.views.BottomSheet
-import org.qosp.notes.ui.widget.WidgetUpdateHelper
 import java.util.concurrent.TimeUnit
 
 private typealias Data = AbstractNotesViewModel.Data
+
+internal fun lifecycleSelectionToClear(submittedRevision: Long, currentRevision: Long, selectedIds: List<Long>, committedIds: List<Long>): List<Long> =
+    if (submittedRevision != currentRevision) emptyList() else selectedIds.toSet().let { selected -> committedIds.filter { it in selected }.distinct() }
+
+internal fun notebookMoveSelectionCallback(initialRevision: Long, currentRevision: () -> Long,
+    selectedIds: () -> List<Long>, deselect: (Long) -> Unit): (ActivityViewModel.NoteLifecycleResult) -> Unit {
+    var expectedRevision = initialRevision
+    var ownsSelection = true
+    return moved@{ result ->
+        if (!ownsSelection || currentRevision() != expectedRevision) { ownsSelection = false; return@moved }
+        for (id in result.committedIds.distinct()) {
+            if (currentRevision() != expectedRevision) { ownsSelection = false; return@moved }
+            val before = selectedIds().toList()
+            if (id !in before) continue
+            deselect(id)
+            // Adopt only this exact synchronous removal, never an external/newer or off/on revision.
+            if (currentRevision() != expectedRevision + 1 || selectedIds() != before.filterNot { it == id }) {
+                ownsSelection = false
+                return@moved
+            }
+            expectedRevision++
+        }
+    }
+}
 
 abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId) {
     abstract val currentDestinationId: Int
@@ -71,6 +96,8 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
     protected var data = Data()
 
     private var snackbar: Snackbar? = null
+    private var lifecycleSelectionRevision = 0L
+    private var lastLifecycleSelection = emptyList<Long>()
     private var showHiddenNotes: Boolean
         get() = activityModel.showHiddenNotes
         set(value) {
@@ -79,6 +106,7 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
         }
 
     val markwon: Markwon by inject()
+    private val noteMarkdown: org.qosp.notes.ui.editor.markdown.NoteMarkdownRenderer by inject()
 
     // Bug:
     //
@@ -152,6 +180,7 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
         recyclerAdapter = NoteRecyclerAdapter(
             listener = listener,
             markwon = markwon,
+            noteMarkwon = { note -> noteMarkdown.forNote(note.id) },
         ).apply {
             stateRestorationPolicy = RecyclerView.Adapter.StateRestorationPolicy.PREVENT_WHEN_EMPTY
             showHiddenNotes = this@AbstractNotesFragment.showHiddenNotes
@@ -302,7 +331,33 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
 
     @CallSuper
     open fun onSelectionChanged(selectedIds: List<Long>) {
+        if (lastLifecycleSelection != selectedIds) {
+            lifecycleSelectionRevision++
+            lastLifecycleSelection = selectedIds.toList()
+        }
         setSelectionModeUI(selectedIds.size)
+    }
+
+    internal override fun showNoteActionPending(action: String) {
+        val message = when (action) {
+            "archive" -> R.string.nodus_action_archiving
+            "unarchive" -> R.string.nodus_action_unarchiving
+            "trash" -> R.string.nodus_action_trashing
+            "restore" -> R.string.nodus_action_restoring
+            else -> return
+        }
+        onMessageAvailable(getString(message))
+    }
+
+    internal override fun showNoteActionResult(message: String, action: String, result: ActivityViewModel.NoteLifecycleResult) {
+        onMessageAvailable(message)
+        if (result.committedIds.isEmpty()) return
+        val destination = when {
+            action == "archive" -> R.string.nodus_open_archive to R.id.fragment_archive
+            action == "trash" && !result.permanent -> R.string.nodus_open_trash to R.id.fragment_deleted
+            else -> return
+        }
+        snackbar?.setAction(destination.first) { findNavController().navigateSafely(destination.second) }
     }
 
     @CallSuper
@@ -315,8 +370,8 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
             addCallback(object : BaseTransientBottomBar.BaseCallback<Snackbar>() {
                 override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
                     super.onDismissed(transientBottomBar, event)
-                    snackbar?.anchorView = null
-                    snackbar = null
+                    transientBottomBar?.anchorView = null
+                    if (snackbar === transientBottomBar) snackbar = null
                 }
             })
         }
@@ -332,43 +387,68 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
             val selectedNotes = recyclerAdapter.getSelectedItems().toTypedArray()
 
             when (item.itemId) {
-                R.id.action_pin_selected -> activityModel.pinNotes(*selectedNotes)
-                R.id.action_compact_preview_selected -> activityModel.compactPreviewNotes(*selectedNotes)
-                R.id.action_full_preview_selected -> activityModel.fullPreviewNotes(*selectedNotes)
-                R.id.action_archive_selected -> {
-                    activityModel.archiveNotes(*selectedNotes)
-                    sendMessage(
-                        if (selectedNotes.size > 1) getString(R.string.indicator_archived_notes) else getString(
-                            R.string.indicator_archive_note
-                        )
-                    )
-                }
-                R.id.action_unarchive -> activityModel.unarchiveNotes(*selectedNotes)
-                R.id.action_restore_selected -> activityModel.restoreNotes(*selectedNotes)
-                R.id.action_delete_selected -> {
-                    activityModel.deleteNotes(*selectedNotes)
-                    lifecycleScope.launch {
-                        if (data.noteDeletionTimeInDays == 0L) {
-                            sendMessage(getString(R.string.indicator_deleted_notes_permanently))
-                        } else {
-                            sendMessage(getString(R.string.indicator_moved_notes_to_bin))
-                        }
+                R.id.action_pin_selected -> {
+                    clearSelectionAfterAction = false
+                    val revision = lifecycleSelectionRevision
+                    requestNotePinAction(selectedNotes.toList()) { result ->
+                        lifecycleSelectionToClear(revision,lifecycleSelectionRevision,recyclerAdapter.selectedItemIds,result.committedIds)
+                            .forEach { recyclerAdapter.toggleSelectionForItem(it) }
                     }
                 }
-                R.id.action_delete_permanently_selected -> {
-                    activityModel.deleteNotesPermanently(*selectedNotes)
-                    sendMessage(
-                        if (selectedNotes.size > 1) getString(R.string.indicator_deleted_notes_permanently) else getString(
-                            R.string.indicator_deleted_note_permanently
-                        )
-                    )
+                R.id.action_compact_preview_selected -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedPreview(selectedNotes.toList(),true)
                 }
-                R.id.action_hide_selected -> activityModel.hideNotes(*selectedNotes)
+                R.id.action_full_preview_selected -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedPreview(selectedNotes.toList(),false)
+                }
+                R.id.action_archive_selected -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedArchive(selectedNotes.toList(),true)
+                }
+                R.id.action_unarchive -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedArchive(selectedNotes.toList(),false)
+                }
+                R.id.action_restore_selected -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedLifecycle(selectedNotes.toList(),false)
+                }
+                R.id.action_delete_selected -> {
+                    clearSelectionAfterAction = false
+                    requestSelectedLifecycle(selectedNotes.toList(),true)
+                }
+                R.id.action_delete_permanently_selected -> {
+                    clearSelectionAfterAction = false
+                    showPermanentDeleteDialog(selectedNotes.toList()) { clearSelection() }
+                }
+                R.id.action_hide_selected -> {
+                    clearSelectionAfterAction = false
+                    val revision = lifecycleSelectionRevision
+                    requestNoteVisibilityAction(selectedNotes.toList(),true) { result ->
+                        lifecycleSelectionToClear(revision,lifecycleSelectionRevision,recyclerAdapter.selectedItemIds,result.committedIds)
+                            .forEach { recyclerAdapter.toggleSelectionForItem(it) }
+                    }
+                }
                 R.id.action_duplicate_selected -> activityModel.duplicateNotes(*selectedNotes)
-                R.id.action_move_selected -> showMoveToNotebookDialog(*selectedNotes)
+                R.id.action_move_selected -> {
+                    clearSelectionAfterAction = false
+                    val onMoved = notebookMoveSelectionCallback(lifecycleSelectionRevision,
+                        { lifecycleSelectionRevision },{ recyclerAdapter.selectedItemIds },{ recyclerAdapter.toggleSelectionForItem(it) })
+                    showMoveToNotebookDialog(*selectedNotes,onMoved=onMoved)
+                }
                 R.id.action_export_selected -> {
                     activityModel.notesToBackup = selectedNotes.toSet()
                     exportNotesLauncher.launch(null)
+                }
+                R.id.action_more_note_actions -> {
+                    clearSelectionAfterAction = false
+                    selectedNotes.singleOrNull()?.let { note ->
+                        val position = recyclerAdapter.currentList.indexOfFirst { it.id == note.id }
+                        clearSelection()
+                        if (position >= 0) showMenuForNote(position, isSelectionEnabled = false)
+                    }
                 }
                 R.id.action_select_all -> {
                     selectAllNotes()
@@ -380,12 +460,36 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
         }
     }
 
+    private fun requestSelectedLifecycle(notes: List<Note>, deleted: Boolean) {
+        val revision = lifecycleSelectionRevision
+        requestNoteLifecycleAction(notes,deleted) { result ->
+            lifecycleSelectionToClear(revision,lifecycleSelectionRevision,recyclerAdapter.selectedItemIds,result.committedIds)
+                .forEach { recyclerAdapter.toggleSelectionForItem(it) }
+        }
+    }
+
+    private fun requestSelectedPreview(notes: List<Note>, compact: Boolean) {
+        val revision = lifecycleSelectionRevision
+        requestNotePreviewAction(notes,compact) { result ->
+            lifecycleSelectionToClear(revision,lifecycleSelectionRevision,recyclerAdapter.selectedItemIds,result.committedIds)
+                .forEach { recyclerAdapter.toggleSelectionForItem(it) }
+        }
+    }
+
+    private fun requestSelectedArchive(notes: List<Note>, archived: Boolean) {
+        val revision = lifecycleSelectionRevision
+        requestNoteArchiveAction(notes,archived) { result ->
+            lifecycleSelectionToClear(revision,lifecycleSelectionRevision,recyclerAdapter.selectedItemIds,result.committedIds)
+                .forEach { recyclerAdapter.toggleSelectionForItem(it) }
+        }
+    }
+
     private fun setSelectionModeUI(selectedNotesCount: Int) {
+        secondaryToolbar?.menu?.findItem(R.id.action_more_note_actions)?.isVisible = selectedNotesCount == 1
         if (selectedNotesCount > 0) {
             toolbar?.isVisible = false
             secondaryToolbar?.isVisible = true
-            secondaryToolbar?.title =
-                resources.getQuantityString(R.plurals.selected_notes, selectedNotesCount, selectedNotesCount)
+            secondaryToolbar?.title = getString(R.string.nodus_selection_count, selectedNotesCount)
         } else {
             secondaryToolbar?.isVisible = false
             toolbar?.isVisible = true
@@ -432,10 +536,10 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
         if (position != null) recyclerView.scrollToPosition(position)
 
         exitTransition = MaterialElevationScale(false).apply {
-            duration = 300L
+            duration = 180L
         }
         reenterTransition = MaterialElevationScale(true).apply {
-            duration = 300L
+            duration = 180L
         }
     }
 
@@ -445,65 +549,52 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
 
         BottomSheet.show(note.title, parentFragmentManager) {
             action(R.string.action_unpin, R.drawable.ic_unpin, condition = note.isPinned && isNormal) {
-                activityModel.pinNotes(note)
-                // Refresh widgets to reflect pin state change
-                WidgetUpdateHelper.updateAllWidgets(requireContext())
+                requestNotePinAction(listOf(note))
             }
             action(R.string.action_pin, R.drawable.ic_pin, condition = !note.isPinned && isNormal) {
-                activityModel.pinNotes(note)
-                // Refresh widgets to reflect pin state change
-                WidgetUpdateHelper.updateAllWidgets(requireContext())
+                requestNotePinAction(listOf(note))
             }
             action(R.string.action_restore, R.drawable.ic_restore, condition = note.isDeleted) {
-                activityModel.restoreNotes(note)
+                requestNoteLifecycleAction(listOf(note),false)
             }
             action(R.string.action_delete_permanently, R.drawable.ic_bin, condition = note.isDeleted) {
-                activityModel.deleteNotesPermanently(note)
-                sendMessage(getString(R.string.indicator_deleted_note_permanently))
+                showPermanentDeleteDialog(listOf(note))
             }
             action(R.string.action_archive, R.drawable.ic_archive_action, condition = !note.isArchived && isNormal) {
-                activityModel.archiveNotes(note)
-                sendMessage(getString(R.string.indicator_archive_note))
+                requestNoteArchiveAction(listOf(note),true)
             }
             action(R.string.action_unarchive, R.drawable.ic_unarchive, condition = note.isArchived) {
-                activityModel.unarchiveNotes(note)
+                requestNoteArchiveAction(listOf(note),false)
             }
             action(R.string.action_move_to, R.drawable.ic_notebook_swap, condition = isNormal) {
                 showMoveToNotebookDialog(note)
             }
             action(R.string.action_delete, R.drawable.ic_bin, condition = !note.isDeleted) {
-                activityModel.deleteNotes(note)
-                lifecycleScope.launch {
-                    if (data.noteDeletionTimeInDays == 0L) {
-                        sendMessage(getString(R.string.indicator_deleted_note_permanently))
-                    } else {
-                        sendMessage(getString(R.string.indicator_moved_note_to_bin))
-                    }
-                }
+                requestNoteLifecycleAction(listOf(note),true)
             }
             action(R.string.action_show, R.drawable.ic_show, condition = note.isHidden) {
-                activityModel.showNotes(note)
+                requestNoteVisibilityAction(listOf(note),false)
             }
             action(R.string.action_hide, R.drawable.ic_hidden, condition = !note.isHidden) {
-                activityModel.hideNotes(note)
+                requestNoteVisibilityAction(listOf(note),true)
             }
             action(R.string.action_compact_preview, R.drawable.ic_preview, condition = !note.isCompactPreview) {
-                activityModel.makeNotesCompactPreview(note)
+                requestNotePreviewAction(listOf(note),true)
             }
             action(R.string.action_full_preview, R.drawable.ic_preview, condition = note.isCompactPreview) {
-                activityModel.makeNotesFullPreview(note)
+                requestNotePreviewAction(listOf(note),false)
             }
             action(R.string.action_disable_screen_always_on, R.drawable.ic_pin, condition = !note.isDeleted && note.screenAlwaysOn) {
-                activityModel.disableScreenAlwaysOn(note)
+                requestNoteScreenAlwaysOnAction(listOf(note),false)
             }
             action(R.string.action_enable_screen_always_on, R.drawable.ic_pin, condition = !note.isDeleted && !note.screenAlwaysOn) {
-                activityModel.enableScreenAlwaysOn(note)
+                requestNoteScreenAlwaysOnAction(listOf(note),true)
             }
             action(R.string.action_disable_markdown, R.drawable.ic_markdown, condition = !note.isDeleted && note.isMarkdownEnabled) {
-                activityModel.disableMarkdown(note)
+                requestNoteMarkdownAction(listOf(note),false)
             }
             action(R.string.action_enable_markdown, R.drawable.ic_markdown, condition = !note.isDeleted && !note.isMarkdownEnabled) {
-                activityModel.enableMarkdown(note)
+                requestNoteMarkdownAction(listOf(note),true)
             }
             action(R.string.action_duplicate, R.drawable.ic_duplicate, condition = isNormal) {
                 activityModel.duplicateNotes(note)

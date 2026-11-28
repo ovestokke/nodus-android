@@ -16,6 +16,12 @@ class AndroidReleaseVersionTest(unittest.TestCase):
         self.assertEqual(("1.5.15", 1_005_015), release_version("v1.5.15"))
         self.assertEqual(("2100.0.0", 2_100_000_000), release_version("v2100.0.0"))
 
+    def test_1_6_0_exceeds_distributed_1_5_x_builds(self):
+        name, code = release_version("v1.6.0")
+        self.assertEqual(("1.6.0", 1_006_000), (name, code))
+        # A distributed build named 1.5.15 already used versionCode 1005019.
+        self.assertGreater(code, 1_005_019)
+
     def test_rejects_missing_prefix_and_leading_zeroes(self):
         for tag in ("1.5.15", "v01.5.15", "v1.05.15", "v1.5.015"):
             with self.subTest(tag=tag):

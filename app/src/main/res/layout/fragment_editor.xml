@@ -21,30 +21,27 @@
                 android:layout_width="match_parent"
                 android:layout_height="?attr/actionBarSize"
                 app:titleTextAppearance="@style/TextAppearance.Custom.Title"
-                app:contentInsetStartWithNavigation="0dp">
+                app:contentInsetStartWithNavigation="0dp"/>
 
-            <androidx.appcompat.widget.AppCompatTextView
-                    android:layout_gravity="start"
-                    android:id="@+id/notebook_view"
-                    android:text="@string/notebooks_unassigned"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:textAppearance="@style/TextAppearance.Custom.Title"
-                    android:textSize="17sp"
-                    android:drawablePadding="8dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    style="@style/NotebookChip"/>
-        </androidx.appcompat.widget.Toolbar>
+        <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/save_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="20dp"
+                android:paddingBottom="8dp"
+                android:fontFamily="@font/inter_font_family"
+                android:textColor="?android:attr/textColorSecondary"
+                android:visibility="gone"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/TextAppearance.MaterialComponents.Caption"/>
     </com.google.android.material.appbar.AppBarLayout>
 
     <androidx.core.widget.NestedScrollView
             android:id="@+id/scroll_view"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:layout_marginTop="?attr/actionBarSize"
+            android:layout_height="0dp"
             android:fillViewport="true"
-            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/layout_app_bar"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent">
@@ -65,51 +62,51 @@
 
             <org.qosp.notes.ui.utils.views.ExtendedEditText
                     android:id="@+id/edit_text_title"
-                    android:textAppearance="@style/TextAppearance.Custom.Title"
+                    android:textAppearance="@style/TextAppearance.Nodus.EditorTitle"
                     android:hint="@string/editor_hint_title"
                     android:scrollHorizontally="false"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@null"
-                    android:layout_marginTop="16dp"
-                    android:layout_marginHorizontal="16dp"/>
+                    android:layout_marginTop="20dp"
+                    android:layout_marginHorizontal="20dp"/>
 
             <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/text_view_title_preview"
-                    android:textAppearance="@style/TextAppearance.Custom.Title"
+                    android:textAppearance="@style/TextAppearance.Nodus.EditorTitle"
                     android:textIsSelectable="true"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:visibility="gone"
                     android:gravity="top|start"
-                    android:layout_marginTop="16dp"
-                    android:layout_marginHorizontal="16dp"/>
+                    android:layout_marginTop="20dp"
+                    android:layout_marginHorizontal="20dp"/>
 
             <org.qosp.notes.ui.utils.views.ExtendedEditText
                     android:id="@+id/edit_text_content"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
+                    android:textAppearance="@style/TextAppearance.Nodus.EditorBody"
                     android:hint="@string/editor_hint_content"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:visibility="gone"
                     android:gravity="top|start"
                     android:background="@null"
-                    android:padding="16dp"/>
+                    android:padding="20dp"/>
 
             <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/text_view_content_preview"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
+                    android:textAppearance="@style/TextAppearance.Nodus.EditorBody"
                     android:textIsSelectable="true"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:visibility="gone"
                     android:gravity="top|start"
-                    android:layout_margin="16dp"/>
+                    android:layout_margin="20dp"/>
 
             <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/action_add_task"
                     android:background="?attr/selectableItemBackground"
-                    android:text="@string/action_add_task"
+                    android:text="@string/nodus_add_item"
                     android:visibility="gone"
                     android:layout_height="wrap_content"
                     android:layout_width="match_parent"
@@ -128,16 +125,37 @@
                     android:layout_height="wrap_content"/>
 
             <androidx.appcompat.widget.AppCompatTextView
+                    android:id="@+id/notebook_view"
+                    android:layout_width="wrap_content"
+                    android:minHeight="48dp"
+                    android:gravity="center_vertical"
+                    android:background="?attr/selectableItemBackground"
+                    android:paddingHorizontal="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="20dp"
+                    android:layout_marginTop="20dp"
+                    android:drawablePadding="8dp"
+                    android:fontFamily="@font/inter_font_family"
+                    android:textSize="13sp"
+                    android:text="@string/notebooks_unassigned"
+                    android:clickable="true"
+                    android:focusable="true"
+                    style="@style/NotebookChip"/>
+
+            <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/text_view_date"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_margin="16dp"
-                    android:textStyle="italic"/>
+                    android:layout_marginHorizontal="20dp"
+                    android:layout_marginVertical="12dp"
+                    android:fontFamily="@font/inter_font_family"
+                    android:textSize="12sp"
+                    android:textColor="?attr/colorNoteText"/>
 
             <com.google.android.material.chip.ChipGroup
                     android:id="@+id/container_tags"
-                    android:layout_marginHorizontal="16dp"
-                    android:layout_marginBottom="16dp"
+                    android:layout_marginHorizontal="20dp"
+                    android:layout_marginBottom="20dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     app:singleLine="false"
@@ -163,7 +181,7 @@
             android:layout_height="wrap_content"
             android:visibility="gone"
             android:orientation="vertical"
-            android:elevation="8dp"
+            android:elevation="0dp"
             android:background="?attr/colorBottomAppBarBackground"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintBottom_toBottomOf="parent">

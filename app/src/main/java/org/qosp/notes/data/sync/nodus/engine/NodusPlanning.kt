@@ -68,13 +68,8 @@ internal class NodusPlanning(private val db: AppDatabase, private val connection
         suspend fun covered(intent: NodusIntent): Boolean {
             val operation = dao.outbox(connectionId, intent.intentId) ?: return false
             if (operation.state != NodusOutboxState.RETIRED) return false
-            val acknowledged = dao.latestEvidence(connectionId, operation.operationId)?.resourceRevision
-            if (acknowledged != null) return decimalCompare(acknowledged, base?.baseRevision ?: "0") <= 0
-            val conflicts = dao.operationConflicts(connectionId, operation.operationId)
-            return conflicts.isNotEmpty() && conflicts.all { conflict ->
-                val applied = dao.resolutionReceipt(connectionId, "/api/v2/conflicts/${conflict.conflictId}/apply")?.resourceRevision
-                applied != null && decimalCompare(applied, base?.baseRevision ?: "0") <= 0
-            }
+            val acknowledged = operationAcknowledgement(dao, connectionId, operation.operationId) ?: return false
+            return acknowledged.revision?.let { decimalCompare(it, base?.baseRevision ?: "0") <= 0 } ?: true
         }
         val expectation = if (itemAction) NodusItemExpectation(base?.baseRevision ?: "0", note?.kind, note?.items ?: emptyList(),
             recent.asReversed().filter { affectsItemExpectation(decodeDraft(it), mapping.wireId) && !covered(it) }.map { it.intentId },
@@ -85,8 +80,7 @@ internal class NodusPlanning(private val db: AppDatabase, private val connection
         val predecessor = previous?.takeIf {
             val op = dao.outbox(connectionId, it.intentId)
             op == null || op.state != NodusOutboxState.RETIRED || base?.baseRevision == null ||
-                dao.operationConflicts(connectionId, op.operationId).isNotEmpty() ||
-                dao.latestEvidence(connectionId, op.operationId)?.resourceRevision?.let { acknowledged -> decimalCompare(acknowledged, base.baseRevision) > 0 } == true
+                !covered(it)
         }?.intentId
         val draft = NodusDraft(method, path, json.toByteArray(), connection.deviceId, requestId, connection.credentialEpoch, predecessor, localNote?.isLocalOnly == true, expectation, dependencies.distinct())
         val id = newNodusId()
@@ -158,10 +152,12 @@ internal class NodusPlanning(private val db: AppDatabase, private val connection
         if (draft.predecessor != null) {
             val predecessor = dao.outbox(connectionId, draft.predecessor) ?: return@withTransaction false
             if (predecessor.state != NodusOutboxState.RETIRED) return@withTransaction false
-            val revision = dao.latestEvidence(connectionId, predecessor.operationId)?.resourceRevision ?: return@withTransaction false
-            val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
-            fields["expectedRevision"] = JsonPrimitive(revision)
-            bytes = JsonObject(fields).toString().toByteArray()
+            val acknowledged = operationAcknowledgement(dao, connectionId, predecessor.operationId) ?: return@withTransaction false
+            acknowledged.revision?.let { revision ->
+                val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
+                fields["expectedRevision"] = JsonPrimitive(revision)
+                bytes = JsonObject(fields).toString().toByteArray()
+            }
         }
         dao.prepare(NodusOutbox(connectionId, intent.intentId, intent.intentId, intent.mappingId, intent.generation,
             "v2", draft.method, draft.path, "application/json", bytes, null, null, null,

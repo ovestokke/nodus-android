@@ -2,6 +2,7 @@ package org.qosp.notes.ui.common
 
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.annotation.LayoutRes
 import androidx.appcompat.widget.Toolbar
 import androidx.core.os.bundleOf
@@ -9,6 +10,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.setFragmentResult
 import androidx.navigation.ui.setupActionBarWithNavController
 import com.google.android.material.transition.MaterialSharedAxis
+import kotlinx.coroutines.Job
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.qosp.notes.ui.ActivityViewModel
 import org.qosp.notes.ui.MainActivity
@@ -24,6 +26,7 @@ open class BaseFragment(@LayoutRes resId: Int) : Fragment(resId) {
     protected val TAG = this::class.simpleName ?: "Nodus"
 
     val activityModel: ActivityViewModel by activityViewModel()
+    internal val pendingNoteLifecycleRequests = mutableMapOf<Triple<View,List<Long>,String>,Job>()
     protected open val toolbar: Toolbar? = null
     protected open val toolbarTitle: String = ""
 
@@ -36,9 +39,9 @@ open class BaseFragment(@LayoutRes resId: Int) : Fragment(resId) {
         super.onCreate(savedInstanceState)
         setHasOptionsMenu(hasMenu)
         if (hasDefaultAnimation) {
-            enterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 300L }
-            reenterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 300L }
-            exitTransition = MaterialSharedAxis(MaterialSharedAxis.Z, false).apply { duration = 300L }
+            enterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 180L }
+            reenterTransition = MaterialSharedAxis(MaterialSharedAxis.Z, true).apply { duration = 180L }
+            exitTransition = MaterialSharedAxis(MaterialSharedAxis.Z, false).apply { duration = 180L }
         }
     }
 
@@ -53,6 +56,12 @@ open class BaseFragment(@LayoutRes resId: Int) : Fragment(resId) {
             setupActionBarWithNavController(navController, appBarConfiguration)
             supportActionBar?.title = toolbarTitle
         }
+    }
+
+    internal open fun showNoteActionPending(action: String) = Unit
+
+    internal open fun showNoteActionResult(message: String, action: String, result: ActivityViewModel.NoteLifecycleResult) {
+        Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
     }
 
     protected fun sendMessage(message: String) {

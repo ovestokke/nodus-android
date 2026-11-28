@@ -1,6 +1,8 @@
 package org.qosp.notes.ui.sync
 
+import android.content.DialogInterface
 import android.text.InputType
+import android.view.View
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import androidx.work.ListenableWorker
@@ -78,6 +80,7 @@ class NodusSettingsTest {
         coEvery {controller.pair(any(),any(),true)} just Runs
         coEvery {controller.refreshConflicts()} returns listOf(NodusConflictView("conflict","pending","Checklist item","Choose which version to keep.","new","current"))
         coEvery {controller.resolve("conflict",false,true)} just Runs
+        coEvery {controller.syncIfSelected()} returns org.qosp.notes.data.sync.core.Success
         val model=NodusSettingsViewModel(controller)
         model.pair("https://notes.example","23456-789AB")
         withTimeout(5000){model.state.first{!it.busy && it.message==R.string.nodus_paired}}
@@ -90,6 +93,57 @@ class NodusSettingsTest {
         model.consumeConflictList();model.resolve("conflict",false)
         withTimeout(5000){model.state.first{!it.busy}}
         coVerify(exactly=1){controller.resolve("conflict",false,true)}
+        coVerify(exactly=1){controller.syncIfSelected()}
+        assertTrue(model.state.value.showConflicts)
+    }
+
+    @Test fun conflictListIsPublishedOnlyWithTheRefreshedActiveStatus():Unit=runBlocking {
+        val controller=mockk<NodusController>()
+        val readingStatus=CompletableDeferred<Unit>()
+        val release=CompletableDeferred<Unit>()
+        coEvery {controller.refreshConflicts()} returns listOf(NodusConflictView("c","pending","Title","Choose"))
+        coEvery {controller.status()} coAnswers {readingStatus.complete(Unit);release.await();NodusStatus(active=true,conflicted=1)}
+        val model=NodusSettingsViewModel(controller)
+        model.conflicts()
+        withTimeout(5000){readingStatus.await()}
+        assertFalse(model.state.value.showConflicts)
+        release.complete(Unit)
+        val state=withTimeout(5000){model.state.first{!it.busy && it.showConflicts}}
+        assertTrue(state.status.active)
+    }
+
+    @Test fun pendingNativeDialogHasBothChoicesAndQueuedOrPausedDialogsExplainWhyTheyCannotResolve() {
+        val activity=org.robolectric.Robolectric.buildActivity(androidx.appcompat.app.AppCompatActivity::class.java).get()
+        activity.setTheme(R.style.AppTheme)
+        val conflict=NodusConflictView("c","pending","Checklist item in a long note title","Choose which text to keep.","proposed","current")
+        var chosen:Boolean?=null
+        val dialog=buildNodusConflictDialog(activity,conflict,true){chosen=it}
+        dialog.show()
+        assertEquals(View.VISIBLE,dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+        assertEquals(View.VISIBLE,dialog.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+        assertTrue(dialog.findViewById<android.widget.TextView>(android.R.id.message)!!.text.contains("proposed"))
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(true,chosen)
+        dialog.dismiss()
+        val keep=buildNodusConflictDialog(activity,conflict,true){chosen=it}
+        keep.show();keep.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(false,chosen);keep.dismiss()
+        for(queued in listOf(false,true)) {
+            val unavailable=buildNodusConflictDialog(activity,conflict.copy(resolutionPending=queued),queued){}
+            unavailable.show()
+            assertEquals(View.GONE,unavailable.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+            assertEquals(View.GONE,unavailable.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+            val reason=activity.getString(if(queued)R.string.nodus_conflict_waiting else R.string.nodus_conflict_paused)
+            assertTrue(unavailable.findViewById<android.widget.TextView>(android.R.id.message)!!.text.contains(reason))
+            unavailable.dismiss()
+        }
+        val historical=buildNodusConflictDialog(activity,conflict.copy(historical=true),true){}
+        historical.show()
+        assertEquals(View.GONE,historical.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+        assertEquals(View.VISIBLE,historical.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+        historical.dismiss()
     }
 
     @Test fun manualAndPeriodicWorkersPreserveRetryAndLegacyRouting():Unit=runBlocking {

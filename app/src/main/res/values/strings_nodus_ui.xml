@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nodus_search_notes" translatable="false">Search notes</string>
+    <string name="nodus_clear_search" translatable="false">Clear search</string>
+    <string name="nodus_show_list" translatable="false">List view</string>
+    <string name="nodus_show_grid" translatable="false">Grid view</string>
+    <string name="nodus_board_empty" translatable="false">No notes yet.\nTake a note or start a checklist.</string>
+    <string name="nodus_quick_capture" translatable="false">Add file or media</string>
+    <string name="nodus_sync_settings_short" translatable="false">Sync settings</string>
+    <string name="nodus_sync_provider" translatable="false">Nodus sync</string>
+    <string name="nodus_local_device" translatable="false">On this device</string>
+    <string name="nodus_preview" translatable="false">Preview</string>
+    <string name="nodus_edit" translatable="false">Edit</string>
+    <string name="nodus_note_text" translatable="false">Note</string>
+    <string name="nodus_note_checklist" translatable="false">Checklist</string>
+    <string name="nodus_add_item" translatable="false">Add item</string>
+    <string name="nodus_add_notebook" translatable="false">Add notebook</string>
+    <string name="nodus_more_note_actions" translatable="false">More note actions</string>
+    <string name="nodus_selection_count" translatable="false">%1$d selected</string>
+    <string name="nodus_settings_board" translatable="false">Board</string>
+    <string name="nodus_settings_editor" translatable="false">Editor</string>
+    <string name="nodus_settings_text_size" translatable="false">Text size</string>
+    <string name="nodus_settings_preview_control" translatable="false">Preview control</string>
+    <string name="nodus_settings_open_notes" translatable="false">Open notes in</string>
+    <string name="nodus_settings_note_dates" translatable="false">Note dates</string>
+    <string name="nodus_settings_accent" translatable="false">Accent color</string>
+    <string name="nodus_settings_dark_background" translatable="false">Dark background</string>
+    <string name="nodus_appearance" translatable="false">Appearance</string>
+    <string name="nodus_appearance_system" translatable="false">System</string>
+    <string name="nodus_appearance_catppuccin" translatable="false">Catppuccin Mocha</string>
+    <string name="nodus_appearance_nord" translatable="false">Nord</string>
+    <string name="nodus_appearance_dracula" translatable="false">Dracula</string>
+    <string name="nodus_appearance_default_accent" translatable="false">Nodus</string>
+    <string name="nodus_appearance_help" translatable="false">Your app theme. Note colors stay unchanged.</string>
+    <string name="nodus_quick_note" translatable="false">Take a note…</string>
+    <string name="nodus_quick_checklist" translatable="false">New checklist</string>
+    <string name="nodus_action_archiving" translatable="false">Archiving on this device…</string>
+    <string name="nodus_action_unarchiving" translatable="false">Unarchiving on this device…</string>
+    <string name="nodus_action_trashing" translatable="false">Updating on this device…</string>
+    <string name="nodus_action_restoring" translatable="false">Restoring on this device…</string>
+    <string name="nodus_open_archive" translatable="false">Open Archive</string>
+    <string name="nodus_open_trash" translatable="false">Open Trash</string>
+    <string name="nodus_nav_all_notes" translatable="false">All notes</string>
+    <string name="nodus_nav_reminders" translatable="false">Reminders</string>
+    <string name="nodus_nav_labels" translatable="false">Labels</string>
+    <string name="nodus_nav_trash" translatable="false">Trash</string>
+    <string name="nodus_nav_conflicts" translatable="false">Conflicts</string>
+    <string name="nodus_reminders_empty" translatable="false">No reminders. Open a note and add a reminder from its menu.</string>
+    <string name="nodus_label_notes_empty" translatable="false">No notes with this label. Add it from a note’s Labels menu.</string>
+    <string name="nodus_editor_saving" translatable="false">Saving on this device…</string>
+    <string name="nodus_editor_save_failed" translatable="false">Could not save on this device. Keep this editor open.</string>
+    <string name="nodus_editor_local_saved" translatable="false">Saved on this device</string>
+    <string name="nodus_editor_review" translatable="false">Saved on this device · Sync needs review</string>
+    <string name="nodus_editor_waiting" translatable="false">Saved on this device · Waiting for server confirmation</string>
+    <string name="nodus_editor_sync_pending" translatable="false">Saved on this device · Sync pending</string>
+    <string name="nodus_editor_sync_paused" translatable="false">Saved on this device · Sync paused</string>
+    <string name="nodus_editor_sync_idle" translatable="false">Saved on this device · No pending sync</string>
+    <string name="nodus_conflicts_help" translatable="false">Choose which version to keep. Both versions remain retained until your choice is confirmed.</string>
+    <string name="nodus_conflicts_refresh" translatable="false">Refresh conflicts</string>
+    <string name="nodus_conflicts_refreshing" translatable="false">Refreshing conflicts…</string>
+    <string name="nodus_conflicts_load_failed" translatable="false">Could not refresh conflicts. Retained versions are unchanged. Try again when connected.</string>
+</resources>

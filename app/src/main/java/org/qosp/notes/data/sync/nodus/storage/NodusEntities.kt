@@ -61,7 +61,8 @@ data class NodusTracking(
     val mappingId: String,
     val generation: Long,
     val baseRevision: String?,
-    val baseBody: ByteArray?
+    val baseBody: ByteArray?,
+    @ColumnInfo(defaultValue = "0") val projectionPending: Boolean = false
 )
 
 @Entity(tableName = "nodus_intents", primaryKeys = ["connectionId", "intentId"], indices = [
@@ -155,7 +156,9 @@ data class NodusConflictRecord(
     val conflictId: String,
     val state: String,
     val parentId: String,
-    val body: ByteArray
+    val body: ByteArray,
+    // Canonical resource revision proven by an apply receipt or a post-resolution read.
+    val resolutionRevision: String? = null
 )
 
 enum class NodusReadiness { LOCAL, RESERVED, UPLOADING, READY, DOWNLOADING, AVAILABLE, ERROR }

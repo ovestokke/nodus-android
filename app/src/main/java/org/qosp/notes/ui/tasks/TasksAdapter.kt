@@ -25,7 +25,7 @@ class TasksAdapter(
             LayoutTaskBinding.inflate(LayoutInflater.from(parent.context), parent, false)
 
         // apply font size preference
-        binding.editText.textSize = fontSize
+        if (fontSize > 0) binding.editText.textSize = fontSize
         // checkboxes are only downscaled, because upscaled looks blurry
         val checkBoxScaleRatio: Float = if (fontSize > 0) min(fontSize / 16, 1.0F) else 1.0F // 16 because by default edit_text uses MaterialComponents.Body1 = 16sp
         binding.checkBox.scaleX = checkBoxScaleRatio
