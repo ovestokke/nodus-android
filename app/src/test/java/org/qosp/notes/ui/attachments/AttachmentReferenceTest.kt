@@ -57,7 +57,7 @@ class AttachmentReferenceTest {
         val repository=mockk<NoteRepository>()
         every {repository.getById(11)} returns MutableStateFlow(note)
         val updated=CompletableDeferred<Note>()
-        coEvery {repository.updateNotes(*anyVararg(),sync=any())} coAnswers {updated.complete(firstArg<Array<Note>>().single());Unit}
+        coEvery {repository.updateNotes(*anyVararg(),sync=any(),expectedStorage=false)} coAnswers {updated.complete(firstArg<Array<Note>>().single());Unit}
         val preferences=PreferenceRepository(MemoryPreferences(),mockk(relaxed=true))
         val model=EditorViewModel(repository,mockk(relaxed=true),preferences)
         try {
