@@ -240,6 +240,93 @@ class EditorLocalExitTest {
             }
         }finally{opened?.close();Dispatchers.resetMain()}
     }
+    @Test fun newEmptyDraftBackDoesNotInsertDeleteOrCapture():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false).also{opened=it};val captures=f.db.nodusDao.captures("c")
+            f.model.initialize(0,"","",emptyList(),false,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            f.model.setNoteTitle(" \t");f.model.setNoteContent("\r\n  ");f.model.setColor(NoteColor.Teal)
+            assertEquals("\r\n  ",f.model.localContentInput(0));assertFalse(f.model.hasNodusExitWork)
+            val exited=CompletableDeferred<Unit>();f.model.onBackRequested{exited.complete(Unit);true};withTimeout(5000){exited.await()}
+            assertTrue(f.writes.tryReceive().isFailure);assertEquals(listOf(f.initial),f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first())
+            assertEquals(captures,f.db.nodusDao.captures("c"));f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
+    @Test fun newEmptyChecklistPlaceholderBackDoesNotPersist():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false).also{opened=it};val captures=f.db.nodusDao.captures("c")
+            f.model.initialize(0,"","",emptyList(),true,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            f.model.updateTaskList(listOf(NoteTask(0," \t",true)))
+            val exited=CompletableDeferred<Unit>();f.model.onBackRequested{exited.complete(Unit);true};withTimeout(5000){exited.await()}
+            assertTrue(f.writes.tryReceive().isFailure);assertEquals(listOf(f.initial),f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first())
+            assertEquals(captures,f.db.nodusDao.captures("c"));f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
+    @Test fun newDraftFirstSaveFreezesBirthAndDrainsLaterExactInputBeforeBack():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false,holdInsert=true).also{opened=it}
+            f.model.initialize(0,"","",emptyList(),false,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            val first="\uFEFFtitle only  ";val title="\uFEFFlatest title  ";val raw="\uFEFFbody\r\n\u0000  "
+            f.model.setNoteTitle(first);val birth=f.next();assertEquals("insert",birth.kind);assertEquals(first,birth.title);assertEquals("",birth.content)
+            f.model.setNoteContent(raw);f.model.setNoteTitle(title)
+            val exited=CompletableDeferred<Unit>();f.model.onBackRequested{exited.complete(Unit);true};assertFalse(exited.isCompleted)
+            f.insertPermit.complete(Unit);withTimeout(5000){exited.await()}
+            val saved=f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first().single{it.id!=f.initial.id}
+            assertEquals(title,saved.title);assertEquals(raw,saved.content)
+            assertEquals("text",f.next().kind);assertEquals("text",f.next().kind);assertTrue(f.writes.tryReceive().isFailure);f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
+    @Test fun newDraftAttachmentAloneCountsAsContent():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false,holdInsert=true).also{opened=it}
+            f.model.initialize(0,"","",emptyList(),false,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            val ref=org.qosp.notes.data.model.Attachment(org.qosp.notes.data.model.Attachment.Type.GENERIC,"content://synthetic/draft-file","only attachment","draft.bin")
+            f.model.insertAttachments(ref);val birth=f.next();assertEquals("insert",birth.kind)
+            val exited=CompletableDeferred<Unit>();f.model.onBackRequested{exited.complete(Unit);true};assertFalse(exited.isCompleted)
+            f.insertPermit.complete(Unit);withTimeout(5000){exited.await()}
+            val saved=f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first().single{it.id!=f.initial.id}
+            assertEquals("",saved.title);assertEquals("",saved.content)
+            assertEquals(ref,saved.attachments.single().copy(localKey=null));assertTrue(f.writes.tryReceive().isFailure);f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
+    @Test fun newChecklistRealTaskTriggersOneExactFirstSave():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false,holdInsert=true).also{opened=it}
+            f.model.initialize(0,"","",emptyList(),true,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            f.model.updateTaskList(listOf(NoteTask(0,"",false)));assertTrue(f.writes.tryReceive().isFailure)
+            val task=NoteTask(0,"\uFEFFreal task\r\n\u0000  ",true);f.model.updateTaskList(listOf(task));assertEquals("insert",f.next().kind)
+            val exited=CompletableDeferred<Unit>();f.model.onBackRequested{exited.complete(Unit);true};f.insertPermit.complete(Unit)
+            withTimeout(5000){exited.await()}
+            val saved=f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first().single{it.id!=f.initial.id}
+            assertTrue(saved.isList);assertEquals(task,saved.taskList.single().copy(localKey=null));assertTrue(f.writes.tryReceive().isFailure);f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
+    @Test fun newDraftCreationFailureRetainsInputAndDoesNotMintAnotherIdentity():Unit=runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
+        try{
+            val f=fixture(holdFirst=false).also{opened=it}
+            f.model.initialize(0,"","",emptyList(),false,null)
+            withTimeout(5000){f.model.data.first{it.note?.id==0L}}
+            dbTrigger(f.db,"CREATE TRIGGER reject_draft_capture BEFORE INSERT ON nodus_captures BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            val raw="\uFEFFfailed draft\r\n  ";f.model.setNoteContent(raw);val birth=f.next()
+            withTimeout(5000){birth.owner.join()};assertTrue(birth.finished.await() is android.database.sqlite.SQLiteException)
+            dbTrigger(f.db,"DROP TRIGGER reject_draft_capture")
+            val newer=raw+"newer";f.model.setNoteContent(newer)
+            val failed=CompletableDeferred<Unit>();var navigated=false
+            f.model.onBackRequested(onLocalFailure={failed.complete(Unit)}){navigated=true;true};withTimeout(5000){failed.await()}
+            assertFalse(navigated);assertEquals(newer,f.model.localContentInput(0));assertTrue(f.writes.tryReceive().isFailure)
+            assertEquals(listOf(f.initial),f.db.noteDao.getAll(me.msoul.datastore.defaultOf()).first());f.unchangedFrozen()
+        }finally{opened?.close();Dispatchers.resetMain()}
+    }
     @Test fun ordinaryBackWaitsPendingNewNoteCreationWithoutMintingAnotherIdentity():Unit=runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher());var opened:Fixture?=null
         try{

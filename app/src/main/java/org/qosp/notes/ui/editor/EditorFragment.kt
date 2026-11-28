@@ -678,6 +678,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         // Create the adapter
         val listener = object : AttachmentRecyclerListener {
             override fun onItemClick(position: Int, viewBinding: LayoutAttachmentBinding) {
+                if ((data.note?.id ?: 0L) <= 0L) return
                 val attachment = attachmentsAdapter.getItemAtPosition(position)
 
                 if (data.openMediaInternally) {
@@ -696,7 +697,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             }
 
             override fun onLongClick(position: Int, viewBinding: LayoutAttachmentBinding): Boolean {
-                if (data.note?.isDeleted == true) return false
+                if (data.note?.isDeleted == true || (data.note?.id ?: 0L) <= 0L) return false
 
                 data.note?.id?.let { noteId ->
                     val attachment = attachmentsAdapter.getItemAtPosition(position)
@@ -839,6 +840,15 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     }
 
     private fun setupMenuItems(note: Note, hasReminders: Boolean) = mainMenu?.run {
+        // Row-dependent commands cannot create an empty note as a side effect.
+        for (index in 0 until size()) {
+            val item = getItem(index)
+            item.isEnabled = note.id > 0L || when (item.itemId) {
+                R.id.action_change_color, R.id.action_attach_file, R.id.action_take_photo, R.id.action_record_audio -> true
+                R.id.action_convert_note -> !model.isCreatingDraft
+                else -> false
+            }
+        }
         findItem(R.id.action_restore_note)?.isVisible = note.isDeleted
         findItem(R.id.action_delete_permanently_note)?.isVisible = note.isDeleted
         findItem(R.id.action_delete_note)?.isVisible = !note.isDeleted
@@ -919,8 +929,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             }
         }
         combine(model.localSaveState, model.data, sync) { local, editor, remote ->
-            editor.note?.let { editorSaveStatus(local, !editor.nodusSelected || it.isLocalOnly, remote) }
+            editor.note?.let {
+                if (it.id == 0L && model.isTransientDraft && local == EditorViewModel.LocalSaveState.SAVED) R.string.nodus_editor_empty_draft
+                else editorSaveStatus(local, !editor.nodusSelected || it.isLocalOnly, remote)
+            }
         }.collect(viewLifecycleOwner) { message ->
+            data.note?.takeIf { it.id == 0L }?.let { setupMenuItems(it, false) }
             binding.saveStatus.isVisible = message != null
             message?.let {
                 binding.saveStatus.setText(it)
@@ -1039,6 +1053,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             }
             notebookView.setCompoundDrawablesRelative(notebookIcon, null, notebookChevron, null)
             notebookView.text = data.notebook?.name ?: getString(R.string.nodus_add_notebook)
+            notebookView.isEnabled = data.note.id > 0L
 
             // Update fragment background colour
             data.note.color.resId(requireContext())?.let { resId ->
@@ -1581,7 +1596,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         textViewContentPreview.isVisible = !model.inEditMode && !isList
         editTextContent.isVisible = model.inEditMode && !isList
 
-        val shouldDisplayFAB = data.showFabChangeMode && !isNoteDeleted && !noteHasEmptyContent
+        val shouldDisplayFAB = (note?.id ?: 0L) > 0L && data.showFabChangeMode && !isNoteDeleted && !noteHasEmptyContent
         when {
             fabChangeMode.isVisible == shouldDisplayFAB -> { /* FAB is already like it should be, no reason to animate */
             }

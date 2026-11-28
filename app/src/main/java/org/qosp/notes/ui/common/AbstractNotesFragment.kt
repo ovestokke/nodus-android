@@ -265,14 +265,6 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 swipeRefreshLayout.isRefreshing = false
 
-                val discardedNotes = activityModel
-                    .discardEmptyNotesAsync()
-                    .await()
-
-                if (discardedNotes) {
-                    sendMessage(getString(R.string.indicator_empty_note_discarded))
-                }
-
                 if ((model.isSyncingEnabled() || activityModel.isNodusSelected()) && !recyclerAdapter.searchMode) {
                     activityModel
                         .syncAsync()

@@ -53,11 +53,15 @@ class EditorViewModel(
     var isNotInitialized = true
     var moveCheckedItems: Boolean = true
     private val noteIdFlow: MutableStateFlow<Long?> = MutableStateFlow(null)
+    private val newDraft = MutableStateFlow<Note?>(null)
+    private var draftCreationStarted = false
+    private var retainedDraftId: Long? = null
+    private val pendingDraftEdits = mutableListOf<() -> Unit>()
     var selectedRange = 0 to 0
 
     val data = noteIdFlow
         .filterNotNull()
-        .flatMapLatest { noteRepository.getById(it) }
+        .flatMapLatest { if (it == 0L) newDraft else noteRepository.getById(it) }
         .filterNotNull()
         .flatMapLatest { note ->
             getNotebookData(note.notebookId).flatMapLatest { notebook ->
@@ -99,10 +103,7 @@ class EditorViewModel(
             var nodus = false
             try {
                 nodus = preferenceRepository.get<CloudService>().first() == CloudService.NODUS
-                if (nodus && noteId <= 0) synchronized(localWriteLock) { hasNodusInitialization = true }
-                val id = withContext(Dispatchers.IO) {
-                    if (noteId > 0L) return@withContext noteId
-
+                val id = if (noteId > 0L) noteId else {
                     val input = Note(
                         title = newNoteTitle,
                         content = newNoteContent,
@@ -111,15 +112,16 @@ class EditorViewModel(
                         attachments = newNoteAttachments.map { it.copy() },
                         isLocalOnly = preferenceRepository.get<NewNotesSyncable>().first() == NewNotesSyncable.NO
                     )
-                    val inserted = noteRepository.insertNote(input)
-                    if (nodus) {
-                        val retained = checkNotNull(noteRepository.getById(inserted).first()) { "editor_target_missing" }
-                        // A returned ID plus exact local readback, not a scope/send authorization or server receipt.
-                        fun supplied(note: Note) = note.copy(taskList = note.taskList.map { it.copy(localKey = null) },
-                            attachments = note.attachments.map { it.copy(localKey = null) })
-                        check(supplied(retained) == supplied(input.copy(id = inserted))) { "editor_local_input_not_retained" }
+                    if (hasDraftContent(input)) {
+                        if (nodus) synchronized(localWriteLock) { hasNodusInitialization = true }
+                        withContext(Dispatchers.IO) { insertRetainedNote(input, nodus) }
+                    } else {
+                        retainedDraftId = null
+                        draftCreationStarted = false
+                        pendingDraftEdits.clear()
+                        newDraft.value = input
+                        0L
                     }
-                    inserted
                 }
 
                 noteIdFlow.emit(id)
@@ -136,6 +138,65 @@ class EditorViewModel(
         publishLocalSaveState()
         initialization.invokeOnCompletion { publishLocalSaveState() }
     }
+
+    private fun hasDraftContent(note: Note): Boolean = note.title.isNotBlank() || note.content.isNotBlank() ||
+        note.taskList.any { it.content.isNotBlank() } || note.attachments.isNotEmpty()
+
+    private suspend fun insertRetainedNote(input: Note, nodus: Boolean): Long {
+        val inserted = noteRepository.insertNote(input)
+        if (nodus) {
+            val retained = checkNotNull(noteRepository.getById(inserted).first()) { "editor_target_missing" }
+            // Local readback only; generated reference keys are not supplied source bytes.
+            fun supplied(note: Note) = note.copy(taskList = note.taskList.map { it.copy(localKey = null) },
+                attachments = note.attachments.map { it.copy(localKey = null) })
+            check(supplied(retained) == supplied(input.copy(id = inserted))) { "editor_local_input_not_retained" }
+        }
+        return inserted
+    }
+
+    private fun currentNoteId(): Long? = noteIdFlow.value?.takeIf { it > 0L } ?: retainedDraftId
+
+    private fun inputNoteId(noteId: Long): Long = if (noteId == 0L) currentNoteId() ?: 0L else noteId
+
+    /** Only a never-saved editor is transient. No trimming or normalization of its payload. */
+    private fun editDraft(transform: (Note) -> Note, replay: () -> Unit): Boolean {
+        if (retainedDraftId != null) return false
+        val before = newDraft.value?.takeIf { it.id == 0L } ?: return false
+        val after = transform(before).copy(modifiedDate = Instant.now().epochSecond)
+        newDraft.value = after
+        synchronized(localWriteLock) { inputVersion++ }
+        if (draftCreationStarted) {
+            if (initializationFailure == null) pendingDraftEdits += replay
+        } else if (hasDraftContent(after)) {
+            draftCreationStarted = true
+            val nodus = data.value.nodusSelected
+            if (nodus) synchronized(localWriteLock) { hasNodusInitialization = true }
+            val creation = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val id = withContext(Dispatchers.IO) { insertRetainedNote(after, nodus) }
+                    // Writers use the retained ID; UI waits for Room's generated reference keys.
+                    retainedDraftId = id
+                    val pending = pendingDraftEdits.toList()
+                    pendingDraftEdits.clear()
+                    pending.forEach { it() }
+                    noteIdFlow.value = id
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (error: Exception) {
+                    pendingDraftEdits.clear() // Latest input remains in newDraft; failed creation is not replayed.
+                    synchronized(localWriteLock) { initializationFailure = error }
+                    _localExitError.value = true
+                }
+            }
+            synchronized(localWriteLock) { initializations += creation; inputVersion++ }
+            publishLocalSaveState()
+            creation.invokeOnCompletion { publishLocalSaveState() }
+            creation.start()
+        }
+        return true
+    }
+
+    internal val isCreatingDraft: Boolean get() = noteIdFlow.value == 0L && draftCreationStarted
+    internal val isTransientDraft: Boolean get() = noteIdFlow.value == 0L && retainedDraftId == null
 
     private enum class LocalField { TITLE, CONTENT, COLOR, TASKS, KIND }
     private sealed interface LocalInput {
@@ -210,7 +271,8 @@ class EditorViewModel(
     }
 
     internal fun localTitleInput(noteId: Long): String? = synchronized(localWriteLock) {
-        (latestWrites[noteId to LocalField.TITLE]?.input as? LocalInput.Text)?.title
+        (latestWrites[inputNoteId(noteId) to LocalField.TITLE]?.input as? LocalInput.Text)?.title
+            ?: newDraft.value?.takeIf { noteId == 0L }?.title
     }
 
     private fun contentValue(input: LocalInput): String? = when (input) {
@@ -229,17 +291,26 @@ class EditorViewModel(
     private fun visibleText(value: String, nodusWriter: Boolean = retainsNodusWriter()): String = if (nodusWriter) value else value.trim()
 
     internal fun localContentInput(noteId: Long): String? = synchronized(localWriteLock) {
-        latestWrites[noteId to LocalField.CONTENT]?.input?.let(::contentValue)
+        latestWrites[inputNoteId(noteId) to LocalField.CONTENT]?.input?.let(::contentValue)
+            ?: newDraft.value?.takeIf { noteId == 0L }?.content
     }
 
     internal fun localTaskInput(noteId: Long): List<NoteTask>? = synchronized(localWriteLock) {
-        latestWrites[noteId to LocalField.TASKS]?.input?.let(::taskValue)
+        latestWrites[inputNoteId(noteId) to LocalField.TASKS]?.input?.let(::taskValue)
+            ?: newDraft.value?.takeIf { noteId == 0L }?.taskList
     }
 
     /** Flush only owned input, not an untouched widget whose old Room value may now be stale. */
     internal fun flushVisibleInput(noteId: Long, title: String, content: String?, tasks: List<NoteTask>?) {
         if (data.value.note?.id != noteId) return
-        fun latest(field: LocalField) = synchronized(localWriteLock) { latestWrites[noteId to field] }
+        if (noteId == 0L && isTransientDraft) {
+            val draft = checkNotNull(newDraft.value)
+            if (draft.title != visibleText(title)) setNoteTitle(visibleText(title))
+            if (content != null && draft.content != visibleText(content)) setNoteContent(visibleText(content))
+            if (tasks != null && draft.taskList != tasks) updateTaskList(tasks)
+            return
+        }
+        fun latest(field: LocalField) = synchronized(localWriteLock) { latestWrites[inputNoteId(noteId) to field] }
         fun retry(write: LocalWrite) = write.error != null || write.result.isCancelled
         latest(LocalField.TITLE)?.takeIf { it.nodusWriter == retainsNodusWriter() }?.let { old ->
             val value = visibleText(title)
@@ -256,10 +327,16 @@ class EditorViewModel(
     }
 
     internal fun visibleInputIsRegistered(noteId: Long, title: String, content: String?, tasks: List<NoteTask>?): Boolean = synchronized(localWriteLock) {
-        val titleWrite = latestWrites[noteId to LocalField.TITLE]
+        newDraft.value?.takeIf { noteId == 0L && isTransientDraft }?.let { draft ->
+            return@synchronized draft.title == visibleText(title) &&
+                (content == null || draft.content == visibleText(content)) &&
+                (tasks == null || draft.taskList == tasks)
+        }
+        val target = inputNoteId(noteId)
+        val titleWrite = latestWrites[target to LocalField.TITLE]
         val titleInput = titleWrite?.input as? LocalInput.Text
-        val bodyWrite = latestWrites[noteId to LocalField.CONTENT]
-        val taskInput = latestWrites[noteId to LocalField.TASKS]?.input
+        val bodyWrite = latestWrites[target to LocalField.CONTENT]
+        val taskInput = latestWrites[target to LocalField.TASKS]?.input
         (titleWrite == null || titleInput == null || titleInput.title == visibleText(title, titleWrite.nodusWriter)) &&
             (content == null || bodyWrite == null || contentValue(bodyWrite.input) == visibleText(content, bodyWrite.nodusWriter)) &&
             (tasks == null || taskInput == null || taskValue(taskInput) == tasks)
@@ -352,17 +429,19 @@ class EditorViewModel(
     private fun retainsNodusWriter(): Boolean = data.value.nodusSelected || hasNodusExitWork
 
     fun setNoteTitle(title: String) {
+        if (editDraft({ it.copy(title = title) }, { setNoteTitle(title) })) return
         if (retainsNodusWriter()) patchEditorText(title = title)
         else update(LocalInput.Text(title, null)) { note -> note.copy(title = title, modifiedDate = Instant.now().epochSecond) }
     }
 
     fun setNoteContent(content: String) {
+        if (editDraft({ it.copy(content = content) }, { setNoteContent(content) })) return
         if (retainsNodusWriter()) patchEditorText(content = content)
         else update(LocalInput.Text(null, content)) { note -> note.copy(content = content, modifiedDate = Instant.now().epochSecond) }
     }
 
     private fun patchEditorText(title: String? = null, content: String? = null) {
-        val noteId = data.value.note?.id ?: return
+        val noteId = currentNoteId() ?: return
         // Register event order and immutable target/value before IO can reorder workers.
         synchronized(textWriteLock) {
             val previous = lastTextWrite
@@ -376,11 +455,12 @@ class EditorViewModel(
     private var lastColorWrite: Job? = null
 
     fun setColor(color: NoteColor) {
+        if (editDraft({ it.copy(color = color) }, { setColor(color) })) return
         if (!retainsNodusWriter()) {
             update(LocalInput.Color(color)) { note -> note.copy(color = color, modifiedDate = Instant.now().epochSecond) }
             return
         }
-        val noteId = data.value.note?.id ?: return
+        val noteId = currentNoteId() ?: return
         // Only colors share this order; disjoint text patches may still finish first.
         synchronized(colorWriteLock) {
             val previous = lastColorWrite
@@ -394,7 +474,7 @@ class EditorViewModel(
     private var lastActionWrite: Job? = null
 
     private fun editorAction(input: LocalInput, action: suspend (Long) -> Unit) {
-        val noteId = data.value.note?.id ?: return
+        val noteId = currentNoteId() ?: return
         synchronized(actionWriteLock) {
             val previous = lastActionWrite
             lastActionWrite = localWrite(noteId, input, previous) { action(noteId) }
@@ -402,8 +482,12 @@ class EditorViewModel(
     }
 
     fun deleteAttachment(attachment: Attachment) {
+        val observed = attachment.copy()
+        if (editDraft({ note ->
+            val index = note.attachments.indexOfFirst { it.sameReferenceAs(observed) }
+            note.copy(attachments = note.attachments.filterIndexed { position, _ -> position != index })
+        }, { deleteAttachment(observed) })) return
         if (retainsNodusWriter()) {
-            val observed = attachment.copy()
             editorAction(LocalInput.Remove(observed)) { noteId -> noteRepository.removeEditorAttachment(noteId, observed) }
             return
         }
@@ -417,12 +501,12 @@ class EditorViewModel(
     }
 
     fun insertAttachments(vararg attachments: Attachment) {
+        val additions = attachments.map { it.copy() }
+        if (editDraft({ it.copy(attachments = it.attachments + additions) }, { insertAttachments(*additions.toTypedArray()) })) return
         if (retainsNodusWriter()) {
-            val additions = attachments.map { it.copy() }
             editorAction(LocalInput.Append(additions)) { noteId -> noteRepository.appendEditorAttachments(noteId, additions) }
             return
         }
-        val additions = attachments.map { it.copy() }
         update(LocalInput.Append(additions)) { note ->
             note.copy(
                 attachments = note.attachments + additions,
@@ -432,12 +516,12 @@ class EditorViewModel(
     }
 
     fun updateTaskList(list: List<NoteTask>) {
+        val tasks = list.map { it.copy() }
+        if (editDraft({ it.copy(taskList = tasks) }, { updateTaskList(tasks) })) return
         if (retainsNodusWriter()) {
-            val tasks = list.map { it.copy() }
             editorAction(LocalInput.Tasks(tasks)) { noteId -> noteRepository.replaceEditorTasks(noteId, tasks) }
             return
         }
-        val tasks = list.map { it.copy() }
         update(LocalInput.Tasks(tasks)) { note ->
             note.copy(
                 taskList = tasks,
@@ -447,6 +531,8 @@ class EditorViewModel(
     }
 
     fun toList() {
+        if (editDraft({ if (retainsNodusWriter()) it.copy(isList = true)
+            else it.copy(content = "", isList = true, taskList = it.stringToTaskList()) }, { toList() })) return
         if (retainsNodusWriter()) {
             editorAction(LocalInput.Kind(true)) { noteId -> noteRepository.setEditorKind(noteId, true) }
             return
@@ -463,6 +549,8 @@ class EditorViewModel(
     }
 
     fun toTextNote() {
+        if (editDraft({ if (retainsNodusWriter()) it.copy(isList = false)
+            else it.copy(content = it.taskListToString(), isList = false, taskList = emptyList()) }, { toTextNote() })) return
         if (retainsNodusWriter()) {
             editorAction(LocalInput.Kind(false)) { noteId -> noteRepository.setEditorKind(noteId, false) }
             return
@@ -479,7 +567,8 @@ class EditorViewModel(
     }
 
     private fun legacyKindInput(source: LocalField): LocalInput.LegacyKind? {
-        val note = data.value.note ?: return null
+        val note = (newDraft.value?.takeIf { noteIdFlow.value == 0L } ?: data.value.note)
+            ?.copy(id = currentNoteId() ?: return null) ?: return null
         return synchronized(localWriteLock) {
             LocalInput.LegacyKind(note.copy(content = localContentInput(note.id) ?: note.content,
                 taskList = localTaskInput(note.id) ?: note.taskList), latestWrites[note.id to source])
@@ -491,7 +580,7 @@ class EditorViewModel(
 
     /** Legacy whole-note writes share one order and read the committed row, not a delayed UI emission. */
     private fun update(input: LocalInput, transform: suspend (Note) -> Note) {
-        val noteId = data.value.note?.id ?: return
+        val noteId = currentNoteId() ?: return
         synchronized(legacyWriteLock) {
             lastLegacyWrite = localWrite(noteId, input, lastLegacyWrite, nodusWriter = false) {
                 val conversion = input as? LocalInput.LegacyKind

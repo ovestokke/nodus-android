@@ -13,6 +13,7 @@
     <string name="nodus_edit" translatable="false">Edit</string>
     <string name="nodus_note_text" translatable="false">Note</string>
     <string name="nodus_note_checklist" translatable="false">Checklist</string>
+    <string name="nodus_editor_empty_draft" translatable="false">Empty draft</string>
     <string name="nodus_add_item" translatable="false">Add item</string>
     <string name="nodus_add_notebook" translatable="false">Add notebook</string>
     <string name="nodus_more_note_actions" translatable="false">More note actions</string>

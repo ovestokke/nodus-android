@@ -25,6 +25,16 @@ write. Non-Nodus String-binding and replacement policies remain unchanged.
 
 ## Owned-field mutations
 
+A new empty editor is transient: no Room note, capture or sync request is created.
+Whitespace-only title/body and blank checklist rows do not count as content; a title,
+body text, real checklist item or attachment triggers the first local save. The
+predicate does not trim the stored Nodus payload. Color, kind and originating notebook
+can accompany that save; row-dependent commands wait for a retained note ID.
+Input accepted during creation is replayed through the existing owned writers and
+Back drains both creation and those writes. Creation failure retains input without
+allocating another identity. Once saved, the note is kept even if later cleared;
+returning to the board no longer runs a global empty-note deletion sweep.
+
 Nodus editor title/body writes use ordered field patches and immutable note targets,
 not stale whole-note snapshots. Color, kind, checklist, attachment, Activity metadata
 and local description actions preserve current unrelated fields. Attachment mutations
