@@ -35,6 +35,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Cache Robolectric Android runtimes
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/src/test/resources/robolectric.properties') }}
+
       - name: Test release version mapping
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
@@ -42,6 +48,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin
+
+      - name: Archive failed unit-test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nodus-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Archive debug APK
         if: github.event_name != 'pull_request'

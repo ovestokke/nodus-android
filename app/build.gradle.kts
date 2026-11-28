@@ -143,6 +143,9 @@ kotlin {
 afterEvaluate {
     // AGP configures unit-test report defaults late; apply and verify our overrides afterwards.
     tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        // Robolectric fetches Android runtimes outside Gradle's dependency cache.
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         providers.gradleProperty("nodusFixtureDir").orNull?.let { fixtureDirectory ->
             systemProperty("nodus.fixture.dir", fixtureDirectory)
             outputs.upToDateWhen { false }
