@@ -51,6 +51,7 @@ class NodusControllerTest {
     private var allowed=true
     private var caps=NodusFixtures.capabilities
     private var authenticated=200
+    private var setupByteProbeAvailable=true
     private var responseStatus=200
     private var noteResponseStatus=200
     private val sent=mutableListOf<NodusOutbox>()
@@ -109,7 +110,7 @@ class NodusControllerTest {
         preferences=PreferenceRepository(MemoryPreferences(),mockk(relaxed=true))
         preferences.set(CloudService.NODUS)
         bridge=NodusAppBridge(db,selected={preferences.get<CloudService>().first()==CloudService.NODUS}){credentials.configuration()}
-        bytes=NodusByteStore(File(directory,"bytes"),publish={from,to->Files.createLink(to.toPath(),from.toPath());Unit},syncDirectory={})
+        bytes=NodusByteStore(File(directory,"bytes"),publish={from,to->check(setupByteProbeAvailable);Files.createLink(to.toPath(),from.toPath());Unit},syncDirectory={})
         val service=NodusSyncService(db,bridge,{credentials.configuration()},bytes,http,binary,{assertFalse(db.inTransaction());ByteArrayInputStream(byteArrayOf(1,2,3))},now={clock})
         controller=NodusController(db,bridge,credentials,bytes,service,http,pairing,preferences,{allowed},{scheduled++})
     }
@@ -345,6 +346,29 @@ class NodusControllerTest {
         val contentView=controller.refreshConflicts().single { it.id=="content" }
         assertTrue(contentView.proposed!!.contains("replacement text"))
         assertFalse(contentView.toString().contains("private-content-request"))
+    }
+
+    @Test fun matchingArchiveReviewCanCloseWithoutSetupByteProbeAndDoesNotHideDifferentEditTime():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val cfg=credentials.configuration()!!
+        val old=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="n",archived=true)
+        suspend fun review(input:V2EditNote):NodusConflictView {
+            val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n",input,NodusJson.encode(V2EditNote.serializer(),input))
+            conflict=V2Conflict(input.requestId,ConflictState.PENDING,"","revision_mismatch",proposal,old)
+            return controller.refreshConflicts().single { it.id==input.requestId }
+        }
+        val patch=V2EditNote(cfg.deviceId,"archive", "1", archived=WireField.Present(true))
+        assertTrue(review(patch).description.contains("already matched"))
+        val other=review(patch.copy(requestId="changed-time",editedAt=WireField.Present("2024-01-01T00:00:00Z")))
+        assertFalse(other.description.contains("already matched"));assertTrue(other.current!!.contains(old.editedAt))
+        assertTrue(other.proposed!!.contains("2024-01-01T00:00:00Z"))
+        setupByteProbeAvailable=false
+        assertThrows(IllegalStateException::class.java) { runBlocking { controller.testConnection(cfg.origin.toString(),cfg.bearerToken) } }
+        controller.resolve("archive",false,true)
+        controller.resolve("archive",false,true)
+        assertEquals("/api/v2/conflicts/archive/discard",dao.operations(id).single().path)
+        assertEquals("pending",dao.conflict(id,"archive")!!.state)
     }
 
     @Test fun deletedItemApplyFailsClearlyButKeepCurrentRemainsAvailable():Unit=runBlocking {

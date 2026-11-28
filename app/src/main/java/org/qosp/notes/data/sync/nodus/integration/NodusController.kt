@@ -266,6 +266,8 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val item=note?.items?.firstOrNull { it.id==itemId }
         fun <T> value(field:WireField<T>):T?=(field as? WireField.Present<T>)?.value
         val details=conflictDetails(conflict)
+        if(details.sameNoteFields) return NodusConflictView(id,state,"Matching changes in $noteName",
+            "The note revision changed, but the proposed values already matched when this conflict was recorded. Keep the current version to close the proposal without reapplying it.",details.proposed,details.current)
         if(details.fieldCount>1 && (proposal.input is V2EditNote || proposal.input is V2ItemEdit))
             return NodusConflictView(id,state,"Changes in $noteName","Review all fields changed by this proposal.",details.proposed,details.current)
         return when(val input=proposal.input) {
@@ -319,7 +321,9 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                 pending.forEach { dao.quarantineHistoricalApply(id,it.operationId,newNodusId()) }
             }
             val config=requireNotNull(credentials.configuration())
-            requireRealm(id,testConnection(config.origin.toString(),config.bearerToken))
+            // This connection is already active. Validate its credentials and realm, not the
+            // setup-time archive-wide storage scan and attachment-file write probe.
+            requireRealm(id,testConfiguration(config))
             if(historical) {
                 val localKey="historical-conflict:$conflictId"
                 val mapped=dao.mappingByLocalKey(id,NodusResourceType.BLOB,localKey) ?: db.withTransaction {

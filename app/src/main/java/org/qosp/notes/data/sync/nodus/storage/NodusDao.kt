@@ -143,6 +143,9 @@ abstract class NodusDao {
     @Query("SELECT e.* FROM nodus_evidence e JOIN nodus_outbox o ON o.connectionId=e.connectionId AND o.operationId=e.operationId WHERE e.connectionId=:connectionId AND e.kind='RECEIPT' AND o.path=:path ORDER BY e.rowid DESC LIMIT 1")
     abstract suspend fun resolutionReceipt(connectionId: String, path: String): NodusEvidence?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_outbox WHERE connectionId=:connectionId AND path IN (:applyPath,:discardPath))")
+    abstract suspend fun hasResolution(connectionId: String, applyPath: String, discardPath: String): Boolean
+
     @Query("SELECT * FROM nodus_evidence WHERE connectionId=:connectionId AND operationId=:operationId ORDER BY rowid DESC LIMIT 1")
     abstract suspend fun latestEvidence(connectionId: String, operationId: String): NodusEvidence?
 

@@ -14,8 +14,14 @@ internal data class NodusStoredBytes(val id: String, val size: String, val sha25
 internal data class NodusVerifiedFile(val id: String, val fingerprint: String)
 
 internal class NodusByteStore(directory: File, private val maxTotalBytes: Long = MAX_TOTAL_BYTES, private val publish: (File, File) -> Unit = { from, to ->
-    // link() installs atomically without replacing an existing recovery object.
-    Os.link(from.path, to.path)
+    // Android can forbid hard links even inside filesDir. Serialize publication across
+    // app processes, then atomically rename the already-fsynced file on the same volume.
+    java.io.RandomAccessFile(File(to.parentFile, ".publish.lock"), "rw").use { lock ->
+        lock.channel.lock().use {
+            check(!to.exists()) { "immutable_source_exists" }
+            Os.rename(from.path, to.path)
+        }
+    }
 }, private val fingerprintFile: (File) -> String = { file ->
     val stat = Os.stat(file.path)
     "${stat.st_dev}:${stat.st_ino}:${stat.st_size}:${stat.st_mtime}:${file.lastModified()}"

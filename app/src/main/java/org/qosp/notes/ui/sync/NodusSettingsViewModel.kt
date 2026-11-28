@@ -60,6 +60,7 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
                     credentialVersion=it.credentialVersion+if(clearToken)1 else 0,showConflicts=showConflicts || it.showConflicts) }
             } catch(cancel:CancellationException) { throw cancel }
             catch(error:Exception) {
+                if (pairing) android.util.Log.w("NodusPairing",error.javaClass.simpleName+" at "+error.stackTrace.firstOrNull { it.className.startsWith("org.qosp.notes.") })
                 val status=try {controller.status()} catch(_:Exception) {NodusStatus(issues=listOf("status_unavailable"))}
                 val message=if(pairing)pairingMessage(error,status.pairingPending) else actionMessage(error)
                 mutable.update { it.copy(status=status,busy=false,pairingBusy=false,message=message) }
@@ -87,9 +88,20 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     }
     fun consumeConflictList(){mutable.update { it.copy(showConflicts=false) }}
     fun resolve(id:String,apply:Boolean)=action(showConflicts=true) {
-        controller.resolve(id,apply,true)
-        controller.syncIfSelected()
-        val entries=controller.refreshConflicts()
-        mutable.update { it.copy(conflicts=entries) }
+        var step="record_choice"
+        try {
+            controller.resolve(id,apply,true)
+            step="sync_choice"
+            controller.syncIfSelected()
+            step="refresh_review"
+            val entries=controller.refreshConflicts()
+            mutable.update { it.copy(conflicts=entries) }
+        } catch(cancel:CancellationException) { throw cancel }
+        catch(error:Exception) {
+            // Never log the exception message, payload, note, endpoint or request ID.
+            val frame=error.stackTrace.firstOrNull { it.className.startsWith("org.qosp.notes.") }
+            android.util.Log.w("NodusReview","$step: ${error.javaClass.simpleName} at ${frame?.className}.${frame?.methodName}:${frame?.lineNumber}")
+            throw error
+        }
     }
 }

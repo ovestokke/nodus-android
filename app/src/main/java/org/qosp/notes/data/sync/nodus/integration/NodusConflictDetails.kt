@@ -3,7 +3,7 @@ package org.qosp.notes.data.sync.nodus.integration
 import kotlinx.serialization.json.*
 import org.qosp.notes.data.sync.nodus.*
 
-internal data class NodusConflictDetails(val fieldCount: Int, val proposed: String, val current: String)
+internal data class NodusConflictDetails(val fieldCount: Int, val proposed: String, val current: String, val sameNoteFields: Boolean)
 
 /** Show every submitted content field, not just the first title/text in a multi-field patch.
  * Request identities and wire bookkeeping are never part of the user-facing comparison.
@@ -20,7 +20,8 @@ internal fun conflictDetails(conflict: V2Conflict): NodusConflictDetails {
         is JsonObject -> fields(value).entries.joinToString("\n") { (key, child) -> "${label(key)}: ${render(child)}" }
     }
     val input = NodusJson.format.parseToJsonElement(NodusJson.encode(V2Proposal.serializer(), proposal)).jsonObject.getValue("input").jsonObject
-    val submitted = fields(input)
+    val notePatch = proposal.input is V2EditNote
+    val submitted = if (notePatch) input.filterKeys { it !in setOf("deviceId", "requestId", "expectedRevision") } else fields(input)
     val snapshot = when (val value = conflict.snapshot) {
         is V2Note -> NodusJson.format.encodeToJsonElement(V2Note.serializer(), value)
         is V2Tag -> NodusJson.format.encodeToJsonElement(V2Tag.serializer(), value)
@@ -48,5 +49,7 @@ internal fun conflictDetails(conflict: V2Conflict): NodusConflictDetails {
     val proposed = if (submitted.isEmpty() || proposal.method == "DELETE" || parts.last() in setOf("purge", "trash", "restore"))
         listOf(action, values).filter { it.isNotEmpty() }.joinToString("\n\n") else values
     val compared = if (current is JsonObject && submitted.isNotEmpty()) JsonObject(current.filterKeys { it in submitted }) else current
-    return NodusConflictDetails(submitted.size, proposed, if (compared == JsonNull) "Not present" else render(compared).ifEmpty { "Not present" })
+    val displayedCurrent = if (notePatch && compared is JsonObject) compared.entries.joinToString("\n\n") { (key, value) -> "${label(key)}: ${render(value)}" } else render(compared)
+    return NodusConflictDetails(submitted.size, proposed, if (compared == JsonNull) "Not present" else displayedCurrent.ifEmpty { "Not present" },
+        notePatch && submitted.isNotEmpty() && snapshot is JsonObject && submitted.all { (key, value) -> snapshot[key] == value })
 }
