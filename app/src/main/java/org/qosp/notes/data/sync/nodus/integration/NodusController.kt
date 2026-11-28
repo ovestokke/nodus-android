@@ -32,7 +32,9 @@ data class NodusConflictView(
     val proposed:String?=null,
     val current:String?=null,
     val historical:Boolean=false,
-    val resolutionPending:Boolean=false
+    val resolutionPending:Boolean=false,
+    val clientUnavailable:Boolean=false,
+    val permanentDelete:Boolean=false
 )
 
 /** Account identity is intentionally NOT inferred from token/origin. Each fresh setup has
@@ -40,7 +42,7 @@ data class NodusConflictView(
 class NodusController internal constructor(private val db:AppDatabase,private val bridge:NodusAppBridge,
     private val credentials:NodusConfigurationStore,private val bytes:NodusByteStore,private val service:NodusSyncService,
     private val http:NodusEngineTransport,private val pairing:NodusPairingTransport,private val preferences:PreferenceRepository,
-    private val networkAllowed:suspend () -> Boolean = {true},private val schedule:() -> Unit = {}
+    private val networkAllowed:suspend () -> Boolean = {true},private val schedule:() -> Unit = {}, private val scheduleResolution:() -> Unit = schedule
 ) {
     private val dao get()=db.nodusDao
     private val lifecycle get()=bridge.lifecycle
@@ -200,11 +202,13 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
 
     /** Local journal status only: observing it does not start a network request. */
-    fun observeStatus(): Flow<NodusStatus> = db.invalidationTracker.createFlow(
+    private fun statusInvalidations() = db.invalidationTracker.createFlow(
         "nodus_integration", "nodus_connections", "nodus_mappings", "nodus_tracking",
         "nodus_captures", "nodus_intents", "nodus_outbox", "nodus_cursors",
         "nodus_evidence", "nodus_conflicts", "nodus_blobs", "nodus_attachments", "reminders",
-    ).map { status() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    )
+    fun observeStatus(): Flow<NodusStatus> = statusInvalidations().map { status() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    fun observeReview() = statusInvalidations().map { db.withTransaction { status() to conflictList() } }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun status():NodusStatus {
         val state=dao.integration()
@@ -247,9 +251,8 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
     suspend fun conflictList():List<NodusConflictView> {
         val id=dao.integration()?.configuredConnectionId ?: return emptyList()
-        val resolving=dao.operations(id).filter { it.state!=NodusOutboxState.RETIRED && it.path.startsWith("/api/v2/conflicts/") }
-            .map { it.path.split('/')[4] }.toSet()
-        return dao.conflicts(id).filter { it.state=="pending" }.map { record ->
+        val resolving=dao.resolvingPaths(id).map { it.split('/')[4] }.toSet()
+        return dao.pendingConflicts(id).map { record ->
             val view=if(isStoredHistoricalConflict(record.body)) NodusConflictView(record.conflictId,record.state,
                 "Older sync conflict","This change was saved by an older Nodus version. Keep the current server version to close it.",historical=true)
             else conflictView(record.conflictId,record.state,NodusJson.decode(V2Conflict.serializer(),wireString(record.body)))
@@ -265,6 +268,23 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val itemId=proposal.path.substringAfter("/items/","").substringBefore('/')
         val item=note?.items?.firstOrNull { it.id==itemId }
         fun <T> value(field:WireField<T>):T?=(field as? WireField.Present<T>)?.value
+        if (proposal.input is V2Trash || (proposal.input is V2Lifecycle && proposal.path.endsWith("/restore"))) {
+            val trash = proposal.input is V2Trash
+            val already = note?.let { proposal.alreadySatisfied(it) } == true
+            val location = when (note?.state) {
+                NoteState.LIVE -> "In your notes"
+                NoteState.TRASH -> "In Trash"
+                NoteState.PURGED, null -> "No longer available"
+            }
+            if (trash && note?.state==NoteState.TRASH && !already) return NodusConflictView(id,state,"Trash date in $noteName",
+                "The note is already in Trash. Its deletion date differs. Keeping the server version leaves the note and its date unchanged.",clientUnavailable=true)
+            return if (already) NodusConflictView(id,state,if (trash) "Already in Trash" else "Already restored",
+                "The note was already there. Sync will check again and close this request if nothing has changed.")
+            else NodusConflictView(id,state,if (trash) "Move $noteName to Trash?" else "Restore $noteName?",
+                "Location when the change was recorded: $location.",if (trash) "Move to Trash" else "Restore to notes",location)
+        }
+        if (proposal.path.endsWith("/purge")) return NodusConflictView(id,state,"Permanently delete $noteName?",
+            "The client requested permanent deletion. Keeping the server version leaves the note unchanged.",permanentDelete=true)
         val details=conflictDetails(conflict)
         if(details.sameNoteFields) return NodusConflictView(id,state,"Matching changes in $noteName",
             "The note revision changed, but the proposed values already matched when this conflict was recorded. Keep the current version to close the proposal without reapplying it.",details.proposed,details.current)
@@ -307,47 +327,53 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
     suspend fun resolve(conflictId:String,apply:Boolean,confirmed:Boolean) {
         require(confirmed)
-        val id=requireNotNull(bridge.active()?.activeConnectionId)
+        val active=requireNotNull(bridge.active())
+        val id=requireNotNull(active.activeConnectionId)
+        val prefix="/api/v2/conflicts/$conflictId/"
+        suspend fun commit(revision:String?) = lifecycle.withLock {
+            db.withTransaction {
+                val current=bridge.active()
+                require(current?.activeConnectionId==id && current.credentialEpoch==active.credentialEpoch)
+                val record=requireNotNull(dao.conflict(id,conflictId))
+                require(record.state=="pending")
+                val historical=isStoredHistoricalConflict(record.body)
+                val pending=dao.pendingResolutions(id,prefix+"apply",prefix+"discard")
+                if(pending.any { it.path.endsWith(if(revision==null) "/discard" else "/apply") }) return@withTransaction
+                if(pending.isNotEmpty()) {
+                    require(historical && revision==null && pending.all { it.path.endsWith("/apply") }) { "resolution_already_pending" }
+                    pending.forEach { dao.quarantineHistoricalApply(id,it.operationId,newNodusId()) }
+                }
+                val mapping=if(historical) {
+                    require(revision==null)
+                    val key="historical-conflict:$conflictId"
+                    dao.mappingByLocalKey(id,NodusResourceType.BLOB,key) ?: NodusMapping(id,newNodusId(),NodusResourceType.BLOB,"",newNodusId(),key,null).also { dao.addMappings(id,listOf(it)) }
+                } else {
+                    val conflict=NodusJson.decode(V2Conflict.serializer(),wireString(record.body))
+                    val parts=(conflict.operation as V2Proposal.Native).path.split('/')
+                    val type=NodusResourceType.valueOf(parts[3].dropLast(1).uppercase())
+                    dao.mappingByWire(id,type,parts[4]) ?: NodusMapping(id,newNodusId(),type,"",parts[4],newNodusId(),null).also { dao.addMappings(id,listOf(it)) }
+                }
+                if(revision==null) engine(id).discardConflict(mapping.mappingId,conflictId,historical) else engine(id).applyConflict(mapping.mappingId,conflictId,revision)
+            }
+        }
+        if (!apply) { commit(null); scheduleResolution(); return }
         NodusConnectionLocks.get(id).withLock {
             val record=requireNotNull(dao.conflict(id,conflictId))
             val historical=isStoredHistoricalConflict(record.body)
             require(record.state=="pending")
             if(historical && apply) error("historical_operation")
-            val pending=dao.operations(id).filter { it.path.startsWith("/api/v2/conflicts/$conflictId/") && it.state!=NodusOutboxState.RETIRED }
-            val resolutionSuffix=if(apply) "/apply" else "/discard"
-            if(pending.any { it.path.endsWith(resolutionSuffix) }) return@withLock
-            if(pending.isNotEmpty()) {
-                require(historical && !apply && pending.all { it.path.endsWith("/apply") }) { "resolution_already_pending" }
-                pending.forEach { dao.quarantineHistoricalApply(id,it.operationId,newNodusId()) }
-            }
+            val pending=dao.pendingResolutions(id,prefix+"apply",prefix+"discard")
+            if(pending.any { it.path.endsWith("/apply") }) return@withLock
+            require(pending.isEmpty()) { "resolution_already_pending" }
             val config=requireNotNull(credentials.configuration())
-            // This connection is already active. Validate its credentials and realm, not the
-            // setup-time archive-wide storage scan and attachment-file write probe.
             requireRealm(id,testConfiguration(config))
-            if(historical) {
-                val localKey="historical-conflict:$conflictId"
-                val mapped=dao.mappingByLocalKey(id,NodusResourceType.BLOB,localKey) ?: db.withTransaction {
-                    dao.mappingByLocalKey(id,NodusResourceType.BLOB,localKey) ?: NodusMapping(
-                        id,newNodusId(),NodusResourceType.BLOB,"",newNodusId(),localKey,null
-                    ).also { dao.addMappings(id,listOf(it)) }
-                }
-                require(bridge.active()?.credentialEpoch==config.credentialEpoch)
-                engine(id).discardConflict(mapped.mappingId,conflictId,historical=true)
-                return@withLock
-            }
             val conflict=NodusJson.decode(V2Conflict.serializer(),wireString(record.body))
             require(conflict.state==ConflictState.PENDING)
             val operation=conflict.operation as? V2Proposal.Native ?: error("historical_operation")
             val parts=operation.path.split('/')
             val type=when(parts[3]) { "notes" -> NodusResourceType.NOTE;"tags" -> NodusResourceType.TAG;"notebooks" -> NodusResourceType.NOTEBOOK;"blobs" -> NodusResourceType.BLOB;else -> error("unsupported_target") }
-            val root=dao.mappingByWire(id,type,parts[4])
             val v2NoteCreate=operation.method=="PUT" && type==NodusResourceType.NOTE && parts.size==5
-            suspend fun retainTarget()=root ?: db.withTransaction {
-                dao.mappingByWire(id,type,parts[4]) ?: NodusMapping(id,newNodusId(),type,"",parts[4],newNodusId(),null).also {
-                    dao.addMappings(id,listOf(it))
-                }
-            }
-            if(apply) {
+            run {
                 val response=http.get(config,"/api/v2/${parts[3]}/${parts[4]}")
                 val revision=if(v2NoteCreate && response.status==404) "0" else {
                     require(response.status!=404) { "conflict_target_deleted" }
@@ -356,6 +382,11 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                         NodusResourceType.NOTE -> NodusJson.decode(V2Note.serializer(),wireString(response.body)).let { note ->
                             require(note.id==parts[4])
                             require(note.state!=NoteState.PURGED) { "conflict_target_deleted" }
+                            if ((operation.input is V2Trash || operation.input is V2Lifecycle) && operation.alreadySatisfied(note)) {
+                                commit(null)
+                                return@withLock
+                            }
+                            require(operation.input !is V2Trash || note.state!=NoteState.TRASH) { "trash_date_differs" }
                             if(parts.getOrNull(5)=="items" && parts.getOrNull(6)!=null && operation.method in setOf("PATCH","DELETE"))
                                 requireNotNull(note.items.singleOrNull { it.id==parts[6] && !it.deleted }) { "conflict_target_deleted" }.revision
                             else note.revision
@@ -365,14 +396,10 @@ class NodusController internal constructor(private val db:AppDatabase,private va
                         else -> NodusJson.decode(V2Blob.serializer(),wireString(response.body)).also{require(it.id==parts[4])}.revision
                     }
                 }
-                val mapped=retainTarget()
-                require(bridge.active()?.credentialEpoch==config.credentialEpoch)
-                engine(id).applyConflict(mapped.mappingId,conflictId,revision)
-            } else {
-                engine(id).discardConflict(retainTarget().mappingId,conflictId)
+                commit(revision)
             }
         }
-        schedule()
+        scheduleResolution()
     }
     internal suspend fun execute():NodusExecution {
         if(!selected() || bridge.active()==null) return NodusExecution(false,listOf("inactive"))

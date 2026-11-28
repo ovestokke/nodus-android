@@ -21,7 +21,7 @@ internal data class NodusSyncProgress(
     val queueContinuation: NodusQueueContinuation? = null,
     val examinedRows: Int = 0,
     val queueScanComplete: Boolean = false,
-    val queuedMatchingArchive: Boolean = false
+    val queuedSatisfiedProposal: Boolean = false
 )
 
 /** Local row IDs only. Per-stream end flags survive bounded calls; both streams wrap
@@ -89,7 +89,7 @@ internal class NodusCoordinator(
         projection.project(limit, afterRevision)
     }
 
-    suspend fun discoverConflicts(refresh: Boolean = false, maxPages: Int = 1, settleMatchingArchives: Boolean = false): NodusSyncProgress = mutex.withLock {
+    suspend fun discoverConflicts(refresh: Boolean = false, maxPages: Int = 1, settleSatisfiedProposals: Boolean = false): NodusSyncProgress = mutex.withLock {
         require(maxPages in 1..20)
         val config = checkedConfiguration() ?: return@withLock NodusSyncProgress(0, true, listOf("configuration_mismatch"))
         capabilities(config)?.let { return@withLock it }
@@ -142,30 +142,26 @@ internal class NodusCoordinator(
                 canonical.forEach { dao.storeCanonicalRead(it) }
                 dao.storePage(connectionId, NodusStream.CONFLICTS, old?.cursor ?: "0", old?.until, page.cursor, page.until, page.hasMore, emptyList(), records)
             }
-            if (settleMatchingArchives) for (conflict in page.conflicts) {
-                if (queueMatchingArchive(current, conflict)) queued = true
+            if (settleSatisfiedProposals) for (conflict in page.conflicts) {
+                if (queueSatisfiedProposal(current, conflict)) queued = true
             }
-            if (!page.hasMore) return@withLock NodusSyncProgress(index + 1, false, queuedMatchingArchive = queued)
+            if (!page.hasMore) return@withLock NodusSyncProgress(index + 1, false, queuedSatisfiedProposal = queued)
         }
-        NodusSyncProgress(maxPages, true, queuedMatchingArchive = queued)
+        NodusSyncProgress(maxPages, true, queuedSatisfiedProposal = queued)
     }
 
-    /** A stale archive assignment is already satisfied only if both the conflict snapshot
-     * and a fresh read agree. Discard the redundant proposal; never rewrite the note. */
-    private suspend fun queueMatchingArchive(config: NodusConfiguration, conflict: V2Conflict): Boolean {
+    /** Only close redundant proposals. Do not erase evidence or mark them closed before receipt. */
+    private suspend fun queueSatisfiedProposal(config: NodusConfiguration, conflict: V2Conflict): Boolean {
         if (conflict.state != ConflictState.PENDING) return false
         val proposal = conflict.operation as? V2Proposal.Native ?: return false
-        val patch = proposal.input as? V2EditNote ?: return false
-        val archived = (patch.archived as? WireField.Present)?.value ?: return false
-        if (patch.copy(archived = WireField.Absent, editedAt = WireField.Absent) != V2EditNote(patch.deviceId, patch.requestId, patch.expectedRevision)) return false
         val recorded = conflict.snapshot as? V2Note ?: return false
-        if (recorded.state != NoteState.LIVE || recorded.archived != archived || proposal.path != "/api/v2/notes/${recorded.id}") return false
+        if (!proposal.alreadySatisfied(recorded)) return false
         val prefix = "/api/v2/conflicts/${conflict.id}/"
         if (dao.hasResolution(connectionId, prefix+"apply", prefix+"discard")) return false
-        val result = transport.get(config, proposal.path)
+        val result = transport.get(config, "/api/v2/notes/${recorded.id}")
         if (result.status != 200) return false
         val fresh = decode(V2Note.serializer(), result)
-        if (fresh.id != recorded.id || fresh.state != NoteState.LIVE || fresh.archived != archived) return false
+        if (fresh.id != recorded.id || !proposal.alreadySatisfied(fresh)) return false
         return db.withTransaction {
             if (!sameIdentity(config, checkedConfiguration()) || dao.conflict(connectionId, conflict.id)?.state != "pending" ||
                 dao.hasResolution(connectionId, prefix+"apply", prefix+"discard")) return@withTransaction false

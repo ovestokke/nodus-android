@@ -38,11 +38,13 @@ object RepositoryModule {
 
         single {
             val context=androidContext()
+            fun enqueue(policy:androidx.work.ExistingWorkPolicy) = androidx.work.WorkManager.getInstance(context).enqueueUniqueWork("NODUS_MANUAL",policy,
+                androidx.work.OneTimeWorkRequestBuilder<org.qosp.notes.components.workers.NodusSyncWorker>()
+                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
             NodusController(get(),get(),get(),get(),get(),NodusHttpEngineTransport(),NodusHttpPairingTransport(),get(),
                 networkAllowed={get<ConnectionManager>().isConnectionAvailable(get<PreferenceRepository>().get<SyncMode>().first(),CloudService.NODUS)},
-                schedule={ androidx.work.WorkManager.getInstance(context).enqueueUniqueWork("NODUS_MANUAL",androidx.work.ExistingWorkPolicy.KEEP,
-                    androidx.work.OneTimeWorkRequestBuilder<org.qosp.notes.components.workers.NodusSyncWorker>()
-                        .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()) })
+                schedule={ enqueue(androidx.work.ExistingWorkPolicy.KEEP) },
+                scheduleResolution={ enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE) })
         }
 
         singleOf(::NoteRepositoryImpl) bind NoteRepository::class

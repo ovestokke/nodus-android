@@ -23,6 +23,12 @@ abstract class NodusDao {
 
     @Query("SELECT * FROM nodus_conflicts WHERE connectionId=:connectionId ORDER BY conflictId")
     abstract suspend fun conflicts(connectionId: String): List<NodusConflictRecord>
+    @Query("SELECT * FROM nodus_conflicts WHERE connectionId=:connectionId AND state='pending' ORDER BY conflictId")
+    abstract suspend fun pendingConflicts(connectionId:String):List<NodusConflictRecord>
+    @Query("SELECT path FROM nodus_outbox WHERE connectionId=:connectionId AND state!='RETIRED' AND path LIKE '/api/v2/conflicts/%'")
+    abstract suspend fun resolvingPaths(connectionId:String):List<String>
+    @Query("SELECT * FROM nodus_outbox WHERE connectionId=:connectionId AND state!='RETIRED' AND path IN (:applyPath,:discardPath)")
+    abstract suspend fun pendingResolutions(connectionId:String,applyPath:String,discardPath:String):List<NodusOutbox>
     @Query("SELECT * FROM nodus_outbox WHERE connectionId=:connectionId ORDER BY rowid")
     abstract suspend fun operations(connectionId: String): List<NodusOutbox>
     @Query("SELECT * FROM nodus_intents WHERE connectionId=:connectionId ORDER BY rowid")
@@ -143,7 +149,9 @@ abstract class NodusDao {
     @Query("SELECT e.* FROM nodus_evidence e JOIN nodus_outbox o ON o.connectionId=e.connectionId AND o.operationId=e.operationId WHERE e.connectionId=:connectionId AND e.kind='RECEIPT' AND o.path=:path ORDER BY e.rowid DESC LIMIT 1")
     abstract suspend fun resolutionReceipt(connectionId: String, path: String): NodusEvidence?
 
-    @Query("SELECT EXISTS(SELECT 1 FROM nodus_outbox WHERE connectionId=:connectionId AND path IN (:applyPath,:discardPath))")
+    // A retired apply that returned a conflict did not change the note. It must not
+    // prevent closing the original proposal after we verify that its goal is satisfied.
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_outbox o WHERE o.connectionId=:connectionId AND (o.path=:discardPath OR (o.path=:applyPath AND NOT (o.state='RETIRED' AND EXISTS(SELECT 1 FROM nodus_evidence e WHERE e.connectionId=o.connectionId AND e.operationId=o.operationId AND e.kind='CONFLICT')))))")
     abstract suspend fun hasResolution(connectionId: String, applyPath: String, discardPath: String): Boolean
 
     @Query("SELECT * FROM nodus_evidence WHERE connectionId=:connectionId AND operationId=:operationId ORDER BY rowid DESC LIMIT 1")

@@ -4,10 +4,13 @@ The settings review lists pending conflicts only and publishes refreshed connect
 status with the list. Missing details are not presented as no conflicts. Comparisons
 include submitted content fields and corresponding snapshot values, not request IDs.
 
-Users explicitly apply the proposal or keep the current version. The controller saves
-the choice, attempts sync and refreshes review; a queued choice is not a server receipt.
-Paused connections and unavailable actions need an explanation. Applying to deleted
-targets is rejected; discard remains available. There is no automatic merge editor.
+For different values, choose the client version or keep the server version. Keeping
+the server version queues a discard on the device without a network preflight.
+The worker sends the choice and the list updates from local receipts. A queued
+choice is not a server receipt. Applying a client version requires a fresh target
+read; it must not repeat a move to Trash or a restore if the note is already there.
+Sync can close a redundant note edit, trash or restore proposal when the recorded
+snapshot and fresh note both match. Other proposals remain available for review.
 
 ## Queue and projection
 

@@ -23,35 +23,41 @@ class NodusConflictsFragment : BaseFragment(R.layout.fragment_nodus_conflicts) {
         super.onViewCreated(view, savedInstanceState)
         binding.refreshConflicts.setOnClickListener { model.conflicts() }
         model.state.collect(viewLifecycleOwner) { state ->
-            binding.refreshConflicts.isEnabled = !state.busy
+            binding.refreshConflicts.isEnabled = !state.refreshing
             binding.conflictStatus.setText(when {
-                state.busy -> R.string.nodus_conflicts_refreshing
-                state.message != null -> R.string.nodus_conflicts_load_failed
+                state.message != null -> state.message
+                state.refreshing && state.conflicts.isEmpty() -> R.string.nodus_conflicts_refreshing
                 state.conflicts.isNotEmpty() -> if (state.status.active) R.string.nodus_conflicts_help else R.string.nodus_conflict_paused
                 state.status.conflicted > 0 || state.status.conflictsLoading -> R.string.nodus_conflicts_loading
                 else -> R.string.nodus_no_conflicts
             })
             binding.conflictList.removeAllViews()
             state.conflicts.forEach { conflict ->
-                val row = MaterialButton(requireContext(), null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-                    text = listOfNotNull(conflict.title, if (conflict.resolutionPending) getString(R.string.nodus_conflict_waiting) else conflict.proposed?.take(160)).joinToString("\n")
-                    isAllCaps = false
-                    gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                    minHeight = (64 * resources.displayMetrics.density).toInt()
-                    isEnabled = !state.busy
-                    setOnClickListener {
-                        buildNodusConflictDialog(requireContext(), conflict, state.status.active) { apply ->
-                            MaterialAlertDialogBuilder(requireContext())
-                                .setMessage(if (apply) R.string.nodus_apply_warning else R.string.nodus_discard_warning)
-                                .setNegativeButton(android.R.string.cancel, null)
-                                .setPositiveButton(android.R.string.ok) { _, _ -> model.resolve(conflict.id, apply) }
-                                .show()
-                        }.show()
-                    }
+                val context=requireContext()
+                val row=android.widget.LinearLayout(context).apply { orientation=android.widget.LinearLayout.VERTICAL }
+                val available=state.status.active && !conflict.resolutionPending && conflict.id !in state.recording
+                fun choose(client:Boolean) {
+                    if(client && conflict.permanentDelete) MaterialAlertDialogBuilder(context)
+                        .setMessage(R.string.nodus_confirm_purge).setNegativeButton(android.R.string.cancel,null)
+                        .setPositiveButton(android.R.string.ok){_,_->model.resolve(conflict.id,true)}.show()
+                    else model.resolve(conflict.id,client)
+                }
+                row.addView(android.widget.TextView(context).apply { text=conflict.title })
+                if(conflict.resolutionPending || conflict.clientUnavailable || conflict.historical) row.addView(android.widget.TextView(context).apply {
+                    text=if(conflict.resolutionPending) getString(R.string.nodus_conflict_waiting) else conflict.description
+                })
+                fun button(label:Int,enabled:Boolean,click:()->Unit) = MaterialButton(context,null,com.google.android.material.R.attr.borderlessButtonStyle).apply {
+                    setText(label); isAllCaps=false; isEnabled=enabled; setOnClickListener { click() }
+                }
+                if(!conflict.resolutionPending) {
+                    if(!conflict.historical && !conflict.clientUnavailable) row.addView(button(R.string.nodus_apply,available){choose(true)})
+                    row.addView(button(R.string.nodus_discard,available){choose(false)})
+                    row.addView(button(R.string.nodus_compare_versions,true){buildNodusConflictDialog(context,conflict,available,::choose).show()})
                 }
                 binding.conflictList.addView(row)
             }
         }
+        model.observeLocalReview(withList=true)
         model.conflicts()
     }
 }

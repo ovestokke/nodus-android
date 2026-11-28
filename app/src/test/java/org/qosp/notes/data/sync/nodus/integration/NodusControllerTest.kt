@@ -437,6 +437,76 @@ class NodusControllerTest {
         assertEquals("17",NodusJson.decode(V2Apply.serializer(),wireString(apply.body!!)).expectedRevision)
     }
 
+    @Test fun reviewObservesReplacementEvenWhenConflictCountDoesNotChange():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val note=NodusJson.decode(V2Note.serializer(),NodusFixtures.note)
+        val edit=V2EditNote(credentials.deviceId(),"source","1",title=WireField.Present("new"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/${note.id}",edit,NodusJson.encode(V2EditNote.serializer(),edit))
+        fun row(key:String,state:ConflictState):NodusConflictRecord {
+            val body=V2Conflict(key,state,"","revision_conflict",proposal,note)
+            return NodusConflictRecord(id,key,state.name.lowercase(),"",NodusJson.encode(V2Conflict.serializer(),body).toByteArray())
+        }
+        dao.storePage(id,NodusStream.CONFLICTS,"0",null,"1","1",false,emptyList(),listOf(row("A",ConflictState.PENDING)))
+        val initial=CompletableDeferred<Unit>()
+        val replacement=async { withTimeout(5000) { controller.observeReview().first { (status,rows) ->
+            if(rows.singleOrNull()?.id=="A") initial.complete(Unit)
+            status.conflicted==1 && rows.singleOrNull()?.id=="B"
+        } } }
+        withTimeout(5000){initial.await()}
+        dao.storePage(id,NodusStream.CONFLICTS,"1",null,"2","2",false,emptyList(),listOf(row("A",ConflictState.DISCARDED),row("B",ConflictState.PENDING)))
+        assertEquals("B",replacement.await().second.single().id)
+    }
+
+    @Test fun oldFailedTrashAppliesSettleOncePerConflictWithoutLosingReceipts():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val engine=NodusCoordinator(db,id,{credentials.configuration()},http,bytes)
+        val note=NodusJson.decode(V2Note.serializer(),NodusFixtures.note)
+        freshNote=note
+        val trash=V2Trash(credentials.deviceId(),"original-trash","1")
+        val proposal=V2Proposal.Native("v2","POST","/api/v2/notes/${note.id}/trash",trash,NodusJson.encode(V2Trash.serializer(),trash))
+        val mapping=NodusMapping(id,newNodusId(),NodusResourceType.NOTE,"",note.id,newNodusId(),null)
+        dao.addMappings(id,listOf(mapping))
+        fun clash(key:String)=V2Conflict(key,ConflictState.PENDING,if(key=="parent") "" else "parent","invalid_state",proposal,note)
+        conflict=clash("parent");controller.refreshConflicts()
+        // Recreate three failed 1.6.1 applies. Each receipt names a different child.
+        repeat(3) { i ->
+            engine.applyConflict(mapping.mappingId,"parent",note.revision)
+            sendResponse={FakeNodusTransport.clash("child-$i")};engine.drain()
+            conflict=clash("child-$i");controller.refreshConflicts()
+        }
+        assertEquals(4,controller.conflictList().size)
+        for(key in listOf("parent","child-0","child-1","child-2")) {
+            conflict=clash(key)
+            repeat(2){engine.discoverConflicts(refresh=true,settleSatisfiedProposals=true)}
+        }
+        val choices=dao.operations(id).filter { it.path.endsWith("/discard") }
+        assertEquals(4,choices.size);assertEquals(4,choices.map { it.requestId }.distinct().size)
+        assertEquals(4,controller.conflictList().count { it.resolutionPending })
+        sendResponse={op -> NodusHttpResult(200,"""{"conflictId":"${op.path.split('/')[4]}","revision":"10","state":"discarded"}""".toByteArray())}
+        engine.drain();assertTrue(controller.conflictList().isEmpty());assertEquals(3,dao.operations(id).count { it.path.endsWith("/apply") })
+    }
+
+    @Test fun clientTextStaysRevisionGuardedAndDifferentTrashDateDoesNotReplayTrash():Unit=runBlocking {
+        configure();controller.activate(true)
+        val config=credentials.configuration()!!;val id=controller.status().connectionId!!
+        val trashed=NodusJson.decode(V2Note.serializer(),NodusFixtures.note)
+        val edit=V2EditNote(config.deviceId,"source","1",text=WireField.Present("exact local"))
+        val live=trashed.copy(state=NoteState.LIVE,trashedAt=null,text="exact local")
+        freshNote=live
+        conflict=V2Conflict("edit",ConflictState.PENDING,"","revision_conflict",V2Proposal.Native("v2","PATCH","/api/v2/notes/${live.id}",edit,NodusJson.encode(V2EditNote.serializer(),edit)),live.copy(text="older"))
+        controller.refreshConflicts();controller.resolve("edit",true,true)
+        assertTrue(dao.operations(id).single().path.endsWith("/apply"))
+        val trash=V2Trash(config.deviceId,"trash","1",WireField.Present("2024-03-02T00:00:00Z"))
+        conflict=V2Conflict("date",ConflictState.PENDING,"","invalid_state",V2Proposal.Native("v2","POST","/api/v2/notes/${trashed.id}/trash",trash,NodusJson.encode(V2Trash.serializer(),trash)),trashed)
+        freshNote=trashed
+        NodusCoordinator(db,id,{credentials.configuration()},http,bytes).discoverConflicts(refresh=true,settleSatisfiedProposals=true)
+        assertTrue(controller.conflictList().single{it.id=="date"}.clientUnavailable)
+        assertThrows(IllegalArgumentException::class.java){runBlocking{controller.resolve("date",true,true)}}
+        assertEquals(1,dao.operations(id).size)
+    }
+
     @Test fun unmappedConflictCanBeDiscardedWithoutReadingTarget():Unit=runBlocking {
         configure();controller.activate(true)
         val id=controller.status().connectionId!!

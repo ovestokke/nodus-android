@@ -20,7 +20,7 @@ import org.qosp.notes.data.sync.nodus.integration.NodusController
 import org.qosp.notes.data.sync.nodus.integration.NodusStatus
 
 data class NodusSettingsState(val status:NodusStatus=NodusStatus(),val busy:Boolean=false,val pairingBusy:Boolean=false,val message:Int?=null,
-    val credentialVersion:Int=0,val conflicts:List<NodusConflictView> = emptyList(),val showConflicts:Boolean=false,val connections:List<NodusConnectionView> = emptyList(),val showConnections:Boolean=false)
+    val credentialVersion:Int=0,val conflicts:List<NodusConflictView> = emptyList(),val refreshing:Boolean=false,val recording:Set<String> = emptySet(),val connections:List<NodusConnectionView> = emptyList(),val showConnections:Boolean=false)
 
 class NodusSettingsViewModel(private val controller:NodusController):ViewModel() {
     private val mutable=MutableStateFlow(NodusSettingsState())
@@ -43,13 +43,14 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     }
     private fun actionMessage(error:Exception)=when(error.message) {
         "conflict_target_deleted" -> R.string.nodus_conflict_deleted
+        "trash_date_differs" -> R.string.nodus_conflict_trash_date
         else -> when(error) {
             is UnknownHostException,is SocketTimeoutException,is SSLException,is ConnectException,is IOException -> R.string.nodus_network_failed
             is IllegalArgumentException -> R.string.nodus_action_invalid
             else -> R.string.nodus_action_failed
         }
     }
-    private fun action(success:Int?=null,clearToken:Boolean=false,pairing:Boolean=false,showConflicts:Boolean=false,block:suspend ()->Unit) {
+    private fun action(success:Int?=null,clearToken:Boolean=false,pairing:Boolean=false,block:suspend ()->Unit) {
         if(mutable.value.busy)return
         mutable.value=mutable.value.copy(busy=true,pairingBusy=pairing,message=null)
         viewModelScope.launch(Dispatchers.IO) {
@@ -57,7 +58,7 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
                 block()
                 val status=controller.status()
                 mutable.update { it.copy(status=status,busy=false,pairingBusy=false,message=success,
-                    credentialVersion=it.credentialVersion+if(clearToken)1 else 0,showConflicts=showConflicts || it.showConflicts) }
+                    credentialVersion=it.credentialVersion+if(clearToken)1 else 0) }
             } catch(cancel:CancellationException) { throw cancel }
             catch(error:Exception) {
                 if (pairing) android.util.Log.w("NodusPairing",error.javaClass.simpleName+" at "+error.stackTrace.firstOrNull { it.className.startsWith("org.qosp.notes.") })
@@ -65,6 +66,17 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
                 val message=if(pairing)pairingMessage(error,status.pairingPending) else actionMessage(error)
                 mutable.update { it.copy(status=status,busy=false,pairingBusy=false,message=message) }
             }
+        }
+    }
+    private var reviewObserver: kotlinx.coroutines.Job? = null
+    fun observeLocalReview(withList:Boolean=false) {
+        if (reviewObserver?.isActive == true) return
+        reviewObserver=viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (withList) controller.observeReview().collect { (status,rows) -> mutable.update { it.copy(status=status,conflicts=rows) } }
+                else controller.observeStatus().collect { status -> mutable.update { it.copy(status=status) } }
+            } catch(cancel:CancellationException) { throw cancel }
+            catch(_:Exception) { mutable.update { it.copy(message=R.string.nodus_conflicts_load_failed) } }
         }
     }
     fun load() {
@@ -82,26 +94,25 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     fun activate()=action {controller.activate(true)}
     fun disconnect(clear:Boolean)=action {controller.disconnect(clear)}
     fun sync()=action {controller.syncIfSelected()}
-    fun conflicts()=action(showConflicts=true) {
-        val entries=controller.refreshConflicts()
-        mutable.update { it.copy(conflicts=entries) }
+    fun conflicts() {
+        observeLocalReview(withList=true)
+        if (mutable.value.refreshing) return
+        mutable.update { it.copy(refreshing=true,message=null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try { controller.refreshConflicts() }
+            catch(cancel:CancellationException) { throw cancel }
+            catch(error:Exception) { mutable.update { it.copy(message=actionMessage(error)) } }
+            finally { mutable.update { it.copy(refreshing=false) } }
+        }
     }
-    fun consumeConflictList(){mutable.update { it.copy(showConflicts=false) }}
-    fun resolve(id:String,apply:Boolean)=action(showConflicts=true) {
-        var step="record_choice"
-        try {
-            controller.resolve(id,apply,true)
-            step="sync_choice"
-            controller.syncIfSelected()
-            step="refresh_review"
-            val entries=controller.refreshConflicts()
-            mutable.update { it.copy(conflicts=entries) }
-        } catch(cancel:CancellationException) { throw cancel }
-        catch(error:Exception) {
-            // Never log the exception message, payload, note, endpoint or request ID.
-            val frame=error.stackTrace.firstOrNull { it.className.startsWith("org.qosp.notes.") }
-            android.util.Log.w("NodusReview","$step: ${error.javaClass.simpleName} at ${frame?.className}.${frame?.methodName}:${frame?.lineNumber}")
-            throw error
+    fun resolve(id:String,apply:Boolean) {
+        if(id in mutable.value.recording) return
+        mutable.update { it.copy(recording=it.recording+id,message=null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try { controller.resolve(id,apply,true) }
+            catch(cancel:CancellationException) { throw cancel }
+            catch(error:Exception) { mutable.update { it.copy(message=actionMessage(error)) } }
+            finally { mutable.update { it.copy(recording=it.recording-id) } }
         }
     }
 }

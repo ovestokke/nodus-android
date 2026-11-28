@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import androidx.appcompat.widget.Toolbar
+import androidx.navigation.fragment.findNavController
+import org.qosp.notes.ui.utils.navigateSafely
 import androidx.core.net.toUri
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -147,7 +149,7 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
         cancelPairing.setOnClickListener { confirm(R.string.nodus_cancel_pairing_warning){nodus.cancelPairing()} }
         activate.setOnClickListener { confirm(R.string.nodus_activate_warning){nodus.activate()} }
         sync.setOnClickListener { nodus.sync() }
-        conflicts.setOnClickListener { nodus.conflicts() }
+        conflicts.setOnClickListener { findNavController().navigateSafely(R.id.fragment_nodus_conflicts) }
         nodus.state.collect(viewLifecycleOwner) { state ->
             val current=state.status
             if(origin.text.isEmpty()) origin.setText(current.origin.ifEmpty { "https://nodus.vstokke.com" })
@@ -230,23 +232,8 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
                         confirm(R.string.nodus_review_warning){nodus.reviewConnection(state.connections[index].id)}
                     }.setNegativeButton(android.R.string.cancel,null).show()
             }
-            if(state.showConflicts) {
-                nodus.consumeConflictList()
-                if(state.conflicts.isEmpty()) MaterialAlertDialogBuilder(requireContext())
-                    .setMessage(if(current.conflicted>0 || current.conflictsLoading)R.string.nodus_conflicts_loading else R.string.nodus_no_conflicts)
-                    .setPositiveButton(android.R.string.ok,null).show()
-                else MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.nodus_conflicts)
-                    .setItems(state.conflicts.map { conflict ->
-                        listOfNotNull(conflict.title,conflict.proposed?.take(120)).joinToString("\n")
-                    }.toTypedArray()){_,index->
-                        val conflict=state.conflicts[index]
-                        buildNodusConflictDialog(requireContext(),conflict,current.active) { apply ->
-                            confirm(if(apply)R.string.nodus_apply_warning else R.string.nodus_discard_warning){nodus.resolve(conflict.id,apply)}
-                        }.show()
-                    }.show()
-            }
         }
-        nodus.load()
+        nodus.observeLocalReview()
     }
 
     private fun setupLocalLocationListener() = binding.settingStorageLocation.setOnClickListener {

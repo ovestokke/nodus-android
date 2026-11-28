@@ -99,7 +99,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             blocks+=drained.blocked
             if(drained.retryAtMillis!=null) return@withLock NodusExecution(true,blocks,drained.retryAtMillis)
             val conflicts=if(includeConflicts) engine.discoverConflicts(
-                refresh=db.nodusDao.cursor(connectionId,"v2",NodusStream.CONFLICTS)?.until==null,maxPages=1,settleMatchingArchives=true) else null
+                refresh=db.nodusDao.cursor(connectionId,"v2",NodusStream.CONFLICTS)?.until==null,maxPages=1,settleSatisfiedProposals=true) else null
             conflicts?.let { blocks+=it.blocked;it.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)) } }
             val beforeCursor=db.nodusDao.cursor(connectionId,"v2",NodusStream.CHANGES)?.cursor ?: "0"
             val beforeTransfers=db.nodusDao.attachmentTransfers(connectionId).map { it.noteId to it.attachmentId }.toSet()
@@ -119,7 +119,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
                     db.nodusDao.integration()?.let { db.nodusDao.putIntegration(it.copy(credentialEpoch=null,lastError="realm_changed_fresh_connection_required")) }
                 }
             }
-            NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedMatchingArchive==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
+            NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
         } catch(cancel: CancellationException) { throw cancel }
         catch(_: Exception) {
             val deadline=now()+60_000

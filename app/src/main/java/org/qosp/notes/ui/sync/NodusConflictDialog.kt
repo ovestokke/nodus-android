@@ -21,7 +21,7 @@ internal fun buildNodusConflictDialog(
     val dialog = MaterialAlertDialogBuilder(context).setTitle(conflict.title).setMessage(details)
         .setNeutralButton(android.R.string.cancel, null)
     if (conflict.state == "pending" && active && !conflict.resolutionPending) {
-        if (!conflict.historical) dialog.setPositiveButton(R.string.nodus_apply) { _, _ -> resolve(true) }
+        if (!conflict.historical && !conflict.clientUnavailable) dialog.setPositiveButton(R.string.nodus_apply) { _, _ -> resolve(true) }
         dialog.setNegativeButton(R.string.nodus_discard) { _, _ -> resolve(false) }
     }
     return dialog.create()

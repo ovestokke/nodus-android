@@ -78,38 +78,38 @@ class NodusSettingsTest {
         val controller=mockk<NodusController>()
         coEvery {controller.status()} returns NodusStatus(active=true,pending=2,blocked=1,unknown=1)
         coEvery {controller.pair(any(),any(),true)} just Runs
-        coEvery {controller.refreshConflicts()} returns listOf(NodusConflictView("conflict","pending","Checklist item","Choose which version to keep.","new","current"))
+        val rows=listOf(NodusConflictView("conflict","pending","Checklist item","Choose which version to keep.","new","current"))
+        every {controller.observeReview()} returns kotlinx.coroutines.flow.flowOf(NodusStatus(active=true,conflicted=1) to rows)
+        coEvery {controller.refreshConflicts()} returns rows
         coEvery {controller.resolve("conflict",false,true)} just Runs
-        coEvery {controller.syncIfSelected()} returns org.qosp.notes.data.sync.core.Success
+        coEvery {controller.conflictList()} returns emptyList()
         val model=NodusSettingsViewModel(controller)
         model.pair("https://notes.example","23456-789AB")
         withTimeout(5000){model.state.first{!it.busy && it.message==R.string.nodus_paired}}
         coVerify(exactly=1){controller.pair("https://notes.example","23456-789AB",true)}
         model.conflicts()
-        val state=withTimeout(5000){model.state.first{!it.busy && it.showConflicts}}
+        val state=withTimeout(5000){model.state.first{!it.refreshing && it.conflicts.isNotEmpty()}}
         assertEquals("Checklist item",state.conflicts.single().title)
         assertEquals("new",state.conflicts.single().proposed)
         assertFalse(state.status.synchronized)
-        model.consumeConflictList();model.resolve("conflict",false)
-        withTimeout(5000){model.state.first{!it.busy}}
+        model.resolve("conflict",false)
+        withTimeout(5000){model.state.first{it.recording.isEmpty()}}
         coVerify(exactly=1){controller.resolve("conflict",false,true)}
-        coVerify(exactly=1){controller.syncIfSelected()}
-        assertTrue(model.state.value.showConflicts)
+        coVerify(exactly=0){controller.syncIfSelected()}
+        coVerify(exactly=1){controller.refreshConflicts()}
     }
 
-    @Test fun conflictListIsPublishedOnlyWithTheRefreshedActiveStatus():Unit=runBlocking {
+    @Test fun retainedChoicesAreAvailableBeforeNetworkRefreshCompletes():Unit=runBlocking {
         val controller=mockk<NodusController>()
-        val readingStatus=CompletableDeferred<Unit>()
         val release=CompletableDeferred<Unit>()
-        coEvery {controller.refreshConflicts()} returns listOf(NodusConflictView("c","pending","Title","Choose"))
-        coEvery {controller.status()} coAnswers {readingStatus.complete(Unit);release.await();NodusStatus(active=true,conflicted=1)}
+        val rows=listOf(NodusConflictView("c","pending","Title","Choose"))
+        every {controller.observeReview()} returns kotlinx.coroutines.flow.flowOf(NodusStatus(active=true,conflicted=1) to rows)
+        coEvery {controller.refreshConflicts()} coAnswers {release.await();rows}
         val model=NodusSettingsViewModel(controller)
         model.conflicts()
-        withTimeout(5000){readingStatus.await()}
-        assertFalse(model.state.value.showConflicts)
+        val state=withTimeout(5000){model.state.first{it.refreshing && it.conflicts==rows}}
+        assertTrue(state.status.active);assertFalse(state.busy)
         release.complete(Unit)
-        val state=withTimeout(5000){model.state.first{!it.busy && it.showConflicts}}
-        assertTrue(state.status.active)
     }
 
     @Test fun pendingNativeDialogHasBothChoicesAndQueuedOrPausedDialogsExplainWhyTheyCannotResolve() {

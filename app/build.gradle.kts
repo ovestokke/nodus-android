@@ -20,8 +20,8 @@ android {
         applicationId = "com.vstokke.nodus"
         minSdk = 24
         targetSdk = 37
-        versionCode = providers.gradleProperty("nodusVersionCode").orNull?.toInt() ?: 1_006_001
-        versionName = providers.gradleProperty("nodusVersionName").orNull ?: "1.6.1"
+        versionCode = providers.gradleProperty("nodusVersionCode").orNull?.toInt() ?: 1_006_002
+        versionName = providers.gradleProperty("nodusVersionName").orNull ?: "1.6.2"
 
         testInstrumentationRunner = "org.qosp.notes.TestRunner"
 
