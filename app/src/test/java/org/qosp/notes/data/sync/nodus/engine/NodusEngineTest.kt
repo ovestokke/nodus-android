@@ -880,4 +880,63 @@ class NodusEngineTest {
         assertEquals("offline edit",local().title)
     }
 
+    @Test fun recoveryRequiredAndGatewayOutagesRetryExactOperationWithoutPermanentManualLock(): Unit = runBlocking {
+        bootstrap()
+        val engine=engine()
+        val opId=engine.planning.enqueue(root().mappingId,local().copy(title="transient retry")) {
+            V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("transient retry"))
+        }
+        val prepared=dao.outbox("c",opId)!!.body!!.clone()
+
+        fake.sendHandler={ NodusHttpResult(503,"""{"error":"restore quarantine","code":"recovery_required"}""".toByteArray(),"5") }
+        val recovery=engine.drain()
+        assertEquals(6000L,recovery.retryAtMillis)
+        assertTrue(recovery.blocked.contains("recovery_required"))
+        assertEquals("retry_at:6000:recovery_required",dao.latestEvidence("c",opId)!!.errorCode)
+        assertEquals(1,fake.sent.size)
+
+        // Before deadline: does not resend and continues surfacing recovery_required.
+        val waiting=engine().drain()
+        assertEquals(6000L,waiting.retryAtMillis)
+        assertTrue(waiting.blocked.contains("recovery_required"))
+        assertEquals(1,fake.sent.size)
+
+        // Proxy 502 HTML after deadline is also retryable without manual:unknown.
+        clock=6001
+        fake.sendHandler={ NodusHttpResult(502,"<html><body>502 Bad Gateway</body></html>".toByteArray(),"2") }
+        val gateway=engine().drain()
+        assertEquals(8001L,gateway.retryAtMillis)
+        assertEquals("retry_at:8001",dao.latestEvidence("c",opId)!!.errorCode)
+        assertEquals(2,fake.sent.size)
+
+        // Succeeds with exact same operationId, requestId, and bytes once server recovers.
+        clock=8002
+        fake.sendHandler={ FakeNodusTransport.receipt("note","n","2") }
+        val recovered=engine().drain()
+        assertEquals(1,recovered.completedRequests)
+        assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",opId)!!.state)
+        assertEquals(3,fake.sent.size)
+        assertTrue(fake.sent.all { it.operationId==opId && it.requestId==fake.sent[0].requestId && it.body!!.contentEquals(prepared) })
+    }
+
+    @Test fun historicalOperation410IsRecordedExplicitlyAndNeverResent(): Unit = runBlocking {
+        bootstrap()
+        val engine=engine()
+        val opId=engine.planning.enqueue(root().mappingId,local().copy(title="historical")) {
+            V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("historical"))
+        }
+        fake.sendHandler={ NodusHttpResult(410,"""{"error":"historical","code":"historical_operation"}""".toByteArray()) }
+        val first=engine.drain()
+        assertNull(first.retryAtMillis)
+        assertTrue(first.blocked.contains("historical_operation"))
+        assertEquals("manual:historical_operation",dao.latestEvidence("c",opId)!!.errorCode)
+        assertEquals(1,fake.sent.size)
+
+        // Subsequent drains never resend the historical operation.
+        clock+=120_000
+        val second=engine().drain()
+        assertEquals(1,fake.sent.size)
+        assertTrue(second.blocked.any { it.endsWith(":manual:historical_operation") })
+    }
+
 }

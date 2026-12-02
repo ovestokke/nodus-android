@@ -86,7 +86,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         }
         if(result.status==429) error("pairing_throttled")
         if(result.status==503) error("pairing_recovery_required")
-        require(result.status==200)
+        if(result.status!=200) throw java.io.IOException("pairing_http_${result.status}")
         val redeemed=NodusJson.decode(PairingRedeem.serializer(),wireString(result.body))
         val config=lifecycleChange { credentials.acceptPairing(pending,redeemed) }
         val accepted=requireNotNull(credentials.pendingPairing())

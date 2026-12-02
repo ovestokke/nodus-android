@@ -31,19 +31,30 @@ internal class NodusHttpPairingTransport(private val client:OkHttpClient=client(
             .post(bytes.toRequestBody("application/json".toMediaType()))
             .build()
         client.newCall(request).execute().use { response ->
-            require(response.request.header("Authorization")==null && response.priorResponse==null)
-            require(response.headers.values("Cache-Control").size==1 && response.header("Cache-Control")!!.split(',').any { it.trim().equals("no-store",true) })
+            check(response.request.header("Authorization")==null && response.priorResponse==null)
+            val hasNoStore=response.headers.values("Cache-Control").size==1 &&
+                response.header("Cache-Control")!!.split(',').any { it.trim().equals("no-store",true) }
+            val isJson=response.header("Content-Type")?.substringBefore(';')?.trim()?.equals("application/json",true)==true
+            if(response.code in setOf(502,504) || (response.code==503 && !hasNoStore)) {
+                throw java.io.IOException("Pairing server unavailable (${response.code})")
+            }
+            if(response.code==200 || response.code in setOf(401,409,429) || isJson) {
+                if(!hasNoStore) throw java.io.IOException("Missing Cache-Control: no-store on pairing response")
+            }
             val body=response.body?.byteStream()?.use { inputStream ->
                 val output=java.io.ByteArrayOutputStream()
                 val buffer=ByteArray(4096)
                 while(true) {
                     val count=inputStream.read(buffer)
                     if(count<0)break
-                    require(output.size()+count<=65536) { "Pairing response too large" }
+                    if(output.size()+count>65536) throw java.io.IOException("Pairing response too large")
                     output.write(buffer,0,count)
                 }
                 output.toByteArray()
             } ?: ByteArray(0)
+            if(response.code>=500 && response.code!=503) {
+                throw java.io.IOException("Pairing server error (${response.code})")
+            }
             NodusHttpResult(response.code,body,response.header("Retry-After"))
         }
     }

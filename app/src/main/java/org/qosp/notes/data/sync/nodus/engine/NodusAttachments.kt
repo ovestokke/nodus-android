@@ -12,6 +12,8 @@ import org.qosp.notes.data.AppDatabase
 import org.qosp.notes.data.model.Attachment
 import org.qosp.notes.data.sync.nodus.*
 import org.qosp.notes.data.sync.nodus.storage.*
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 
 internal data class NodusAttachmentProgress(val ready: Boolean, val blocked: String? = null, val retryAtMillis: Long? = null)
@@ -52,10 +54,14 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
                 val captured = blob.copy(size = stored.size, sha256 = stored.sha256, sourceUri = bytes.file(stored.id).toURI().toString())
                 val map = requireNotNull(dao.mappingByWire(connectionId, NodusResourceType.BLOB, ref.blobId))
                 val reservation = planning.enqueue(map.mappingId) { V2BlobReserve(it.deviceId, it.requestId, stored.size, stored.sha256, capturedMediaType) }
-                dao.storeReadiness(captured.copy(reservationOperationId = reservation), listOf(ref.copy(sourceUri = captured.sourceUri)))
+                dao.storeReadiness(captured.copy(reservationOperationId = reservation, errorCode = null), listOf(ref.copy(sourceUri = captured.sourceUri, errorCode = null)))
             }
         } catch (cancel: CancellationException) {
-            withContext(NonCancellable) { block(ref, "capture_interrupted") }; throw cancel
+            withContext(NonCancellable) { deferTransient(ref, "capture_interrupted") }; throw cancel
+        } catch (_: FileNotFoundException) {
+            block(ref, "source_inaccessible_invalid_or_oversized")
+        } catch (_: IOException) {
+            deferTransient(ref, "capture_interrupted", retryDeadline(null))
         } catch (error: Exception) { block(ref, if (error.message == "quota_exceeded") "quota_exceeded" else "source_inaccessible_invalid_or_oversized") }
         requireNotNull(dao.attachment(connectionId, ref.noteId, ref.attachmentId))
     }
@@ -106,6 +112,7 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         readDeadline(blob)?.let { return@withLock it }
         if (ref.state == NodusReadiness.ERROR) return@withLock NodusAttachmentProgress(false, ref.errorCode)
         if (blob.state == NodusReadiness.ERROR) return@withLock NodusAttachmentProgress(false, blob.errorCode)
+        if (blob.size == null) return@withLock NodusAttachmentProgress(false, blob.errorCode ?: "capture_pending")
         val config = checkedConfiguration() ?: return@withLock NodusAttachmentProgress(false, "configuration_mismatch")
         val refMapping=dao.mappingByWire(connectionId,NodusResourceType.ATTACHMENT,attachmentId,noteId)
         val captured=refMapping?.let { dao.firstMappingIntent(connectionId,it.mappingId) } ?: ref.operationId?.let { dao.intent(connectionId,it) }
@@ -178,7 +185,7 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
             NodusAttachmentProgress(true)
         } catch (cancel: CancellationException) { throw cancel }
         catch (retry: RetryableRead) {
-            deferRead(ref.blobId, retry.deadline)
+            deferRead(ref.blobId, retry.deadline, retry.reason)
         }
         catch (_: java.io.IOException) {
             val current = requireNotNull(dao.blob(connectionId, ref.blobId))
@@ -214,6 +221,9 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
                 return@withLock NodusAttachmentProgress(true)
             }
             val stored = binary.download(config, blobId).use { result ->
+                if (result.status in setOf(429, 502, 503, 504)) {
+                    throw RetryableRead(retryDeadline(null))
+                }
                 require(result.status == 200 && result.length == metadata.size && result.sha256 == metadata.sha256 && result.mediaType == "application/octet-stream")
                 require(result.disposition == "attachment" && (result.encoding == null || result.encoding == "identity"))
                 withContext(Dispatchers.IO) { bytes.install({ result.stream }, metadata.size, metadata.sha256) }
@@ -222,10 +232,12 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
             dao.storeReadiness(old.copy(sourceUri = bytes.file(stored.id).toURI().toString(), state = NodusReadiness.AVAILABLE, errorCode = null), emptyList())
             NodusAttachmentProgress(true)
         } catch (cancel: CancellationException) {
-            withContext(NonCancellable) { dao.blob(connectionId, blobId)?.let { dao.storeReadiness(it.copy(state = NodusReadiness.ERROR, errorCode = "download_interrupted"), emptyList()) } }
+            withContext(NonCancellable) { dao.blob(connectionId, blobId)?.let { dao.storeReadiness(it.copy(errorCode = "download_interrupted"), emptyList()) } }
             throw cancel
         } catch (retry: RetryableRead) {
-            deferRead(blobId, retry.deadline)
+            deferRead(blobId, retry.deadline, retry.reason)
+        } catch (_: IOException) {
+            deferRead(blobId, retryDeadline(null), "transport_read_interrupted")
         } catch (_: Exception) {
             val failed = dao.blob(connectionId, blobId) ?: NodusBlobTransfer(connectionId, blobId, null, null, null, NodusReadiness.ERROR, "download_validation_failed")
             dao.storeReadiness(failed.copy(state = NodusReadiness.ERROR, errorCode = "download_validation_failed"), emptyList())
@@ -233,23 +245,34 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         }
     }
 
-    private class RetryableRead(val deadline: Long) : Exception()
+    private class RetryableRead(val deadline: Long, val reason: String = "retry_after") : Exception()
+    private fun retryDeadline(value: String?): Long {
+        val digits = value?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        val seconds = if (digits == null) 60 else (digits.toLongOrNull() ?: Long.MAX_VALUE).coerceAtLeast(1)
+        val current = now()
+        return if (seconds > (Long.MAX_VALUE - current) / 1000) Long.MAX_VALUE else current + seconds * 1000
+    }
     private suspend fun read(config: NodusConfiguration, path: String): NodusHttpResult {
         val response = json.get(config, path)
-        if (response.status == 429 || response.status == 503) {
-            val seconds = response.retryAfter?.toLongOrNull()?.coerceAtLeast(1) ?: 60
-            throw RetryableRead(if (seconds > (Long.MAX_VALUE - now()) / 1000) Long.MAX_VALUE else now() + seconds * 1000)
+        if (response.status in setOf(429, 502, 503, 504)) {
+            val recovery = runCatching { NodusOutcome.classify(response.status, wireString(response.body)).recoveryRequired }.getOrDefault(false)
+            throw RetryableRead(retryDeadline(response.retryAfter), if (recovery) "recovery_required" else "retry_after")
         }
         return response
     }
     private fun readDeadline(blob: NodusBlobTransfer): NodusAttachmentProgress? {
-        val deadline = blob.errorCode?.takeIf { it.startsWith("read_retry_at:") }?.substringAfter(':')?.toLongOrNull() ?: return null
-        return if (now() < deadline) NodusAttachmentProgress(false, "retry_after", deadline) else null
+        val retry = blob.errorCode?.takeIf { it.startsWith("read_retry_at:") }?.removePrefix("read_retry_at:") ?: return null
+        val deadline = retry.substringBefore(':').toLongOrNull() ?: return null
+        val reason = retry.substringAfter(':', "retry_after")
+        return if (now() < deadline) NodusAttachmentProgress(false, reason, deadline) else null
     }
-    private suspend fun deferRead(blobId: String, deadline: Long): NodusAttachmentProgress {
+    private fun readRetryCode(deadline: Long, reason: String) =
+        if (reason == "retry_after") "read_retry_at:$deadline" else "read_retry_at:$deadline:$reason"
+
+    private suspend fun deferRead(blobId: String, deadline: Long, reason: String): NodusAttachmentProgress {
         val blob = dao.blob(connectionId, blobId) ?: NodusBlobTransfer(connectionId, blobId, null, null, null, NodusReadiness.LOCAL, null)
-        dao.storeReadiness(blob.copy(errorCode = "read_retry_at:$deadline"), emptyList())
-        return NodusAttachmentProgress(false, "retry_after", deadline)
+        dao.storeReadiness(blob.copy(errorCode = readRetryCode(deadline, reason)), emptyList())
+        return NodusAttachmentProgress(false, reason, deadline)
     }
 
     private suspend fun send(operation: NodusOutbox, noteId: String): NodusAttachmentProgress? {
@@ -261,8 +284,8 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         }
         val code = dao.latestEvidence(connectionId, operation.operationId)?.errorCode
         if (code?.startsWith("manual:") == true) return NodusAttachmentProgress(false, code)
-        val deadline = code?.takeIf { it.startsWith("retry_at:") }?.substringAfter(':')?.toLongOrNull()
-        if (deadline != null && now() < deadline) return NodusAttachmentProgress(false, "retry_after", deadline)
+        val deadline = code?.takeIf { it.startsWith("retry_at:") }?.removePrefix("retry_at:")?.substringBefore(':')?.toLongOrNull()
+        if (deadline != null && now() < deadline) return NodusAttachmentProgress(false, if (code.endsWith(":recovery_required")) "recovery_required" else "retry_after", deadline)
         // Reservation and reference requests are separate sends too: do not reuse the
         // verification performed before intervening metadata reads or upload attempts.
         val mapping = requireNotNull(dao.mapping(connectionId, operation.mappingId))
@@ -290,7 +313,8 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         catch (cancel: CancellationException) { withContext(NonCancellable) { unknown(operation, null, "retry_at:${now()+1000}") }; throw cancel }
         catch (_: IllegalArgumentException) { unknown(operation, null, "manual:invalid_transport"); return NodusAttachmentProgress(false, "invalid_transport") }
         catch (_: Exception) { unknown(operation, null, "retry_at:${now()+1000}"); return NodusAttachmentProgress(false, "unknown_outcome", now()+1000) }
-        val outcome = runCatching { NodusOutcome.classify(response.status, wireString(response.body)) }.getOrElse { NodusOutcome(OutcomeKind.UNKNOWN) }
+        val outcome = runCatching { NodusOutcome.classify(response.status, wireString(response.body)) }
+            .getOrElse { NodusOutcome(if (response.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else OutcomeKind.UNKNOWN) }
         if (outcome.kind == OutcomeKind.SUCCESS) {
             try {
                 db.withTransaction {
@@ -312,15 +336,20 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
                 dao.retire(connectionId, operation.operationId)
             }
         } else if (outcome.kind in setOf(OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE)) {
-            val seconds = response.retryAfter?.toLongOrNull()?.coerceAtLeast(1) ?: 60
-            val retry = if (seconds > (Long.MAX_VALUE-now())/1000) Long.MAX_VALUE else now()+seconds*1000
-            unknown(operation, response, "retry_at:$retry")
-            return NodusAttachmentProgress(false, "retry_after", retry)
+            val retry = retryDeadline(response.retryAfter)
+            unknown(operation, response, if (outcome.recoveryRequired) "retry_at:$retry:recovery_required" else "retry_at:$retry")
+            return NodusAttachmentProgress(false, if (outcome.recoveryRequired) "recovery_required" else "retry_after", retry)
         } else unknown(operation, response, "manual:${outcome.kind.name.lowercase()}")
         return NodusAttachmentProgress(false, outcome.kind.name.lowercase())
     }
     private suspend fun unknown(op: NodusOutbox, response: NodusHttpResult?, code: String) = dao.recordOutcome(NodusEvidence(connectionId, newNodusId(), op.operationId,
         op.credentialEpoch, NodusEvidenceKind.UNKNOWN, response?.status, response?.body, null, code))
+    private suspend fun deferTransient(ref: NodusAttachmentTransfer, code: String, deadline: Long? = null) {
+        val blob = requireNotNull(dao.blob(connectionId, ref.blobId))
+        if (blob.size != null) return // Capture may have committed just before cancellation.
+        val current = requireNotNull(dao.attachment(connectionId, ref.noteId, ref.attachmentId))
+        dao.storeReadiness(blob.copy(errorCode = deadline?.let { readRetryCode(it, code) } ?: code), listOf(current.copy(errorCode = code)))
+    }
     private suspend fun block(ref: NodusAttachmentTransfer, code: String) {
         val blob = requireNotNull(dao.blob(connectionId, ref.blobId))
         val current = requireNotNull(dao.attachment(connectionId, ref.noteId, ref.attachmentId))
