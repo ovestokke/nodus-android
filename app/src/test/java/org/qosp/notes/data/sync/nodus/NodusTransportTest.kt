@@ -185,4 +185,52 @@ class NodusTransportTest {
         assertThrows(Exception::class.java) { BlobDownloadMetadata.from(headers.newBuilder().set("Content-Type", "text/html").build()) }
         assertThrows(Exception::class.java) { BlobDownloadMetadata.from(headers.newBuilder().add("Content-Length", "0").build()) }
     }
+
+    @Test fun derivedClientsShareBasePoolsAndPreservePerConfigurationIsolation() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        MockWebServer().use { server ->
+            server.useHttps(serverCertificates.sslSocketFactory())
+            server.start()
+            val origin = NodusOrigin.parse(server.url("/").toString())
+            val firstConfig = NodusConfiguration(origin, "token-epoch-one", "epoch-1", "device")
+            val secondConfig = NodusConfiguration(origin, "token-epoch-two", "epoch-2", "device")
+
+            val firstClient = NodusTransport.client(firstConfig, binary = false)
+            val secondClient = NodusTransport.client(secondConfig, binary = false)
+            val binaryClient = NodusTransport.client(firstConfig, binary = true)
+            val transportClient = NodusTransport(firstConfig).client
+
+            assertSame(NodusTransport.baseClient.connectionPool, firstClient.connectionPool)
+            assertSame(NodusTransport.baseClient.dispatcher, firstClient.dispatcher)
+            assertSame(firstClient.connectionPool, secondClient.connectionPool)
+            assertSame(firstClient.dispatcher, secondClient.dispatcher)
+            assertSame(firstClient.connectionPool, binaryClient.connectionPool)
+            assertSame(firstClient.dispatcher, binaryClient.dispatcher)
+            assertSame(firstClient.connectionPool, transportClient.connectionPool)
+            assertSame(firstClient.dispatcher, transportClient.dispatcher)
+
+            assertEquals(30_000, firstClient.readTimeoutMillis)
+            assertEquals(30_000, firstClient.writeTimeoutMillis)
+            assertEquals(30_000, firstClient.callTimeoutMillis)
+            assertEquals(600_000, binaryClient.readTimeoutMillis)
+            assertEquals(600_000, binaryClient.writeTimeoutMillis)
+            assertEquals(600_000, binaryClient.callTimeoutMillis)
+            assertFalse(binaryClient.followRedirects)
+            assertFalse(binaryClient.followSslRedirects)
+            assertFalse(binaryClient.retryOnConnectionFailure)
+            assertEquals(1, binaryClient.interceptors.size)
+            assertEquals(0, binaryClient.networkInterceptors.size)
+
+            val tlsFirst = firstClient.newBuilder().sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager).build()
+            val tlsSecond = secondClient.newBuilder().sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager).build()
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            tlsFirst.newCall(Request.Builder().url(server.url("/api/v2/capabilities")).build()).execute().use { assertEquals(200, it.code) }
+            tlsSecond.newCall(Request.Builder().url(server.url("/api/v2/capabilities")).build()).execute().use { assertEquals(200, it.code) }
+            assertEquals("Bearer token-epoch-one", server.takeRequest(2, TimeUnit.SECONDS)!!.headers["Authorization"])
+            assertEquals("Bearer token-epoch-two", server.takeRequest(2, TimeUnit.SECONDS)!!.headers["Authorization"])
+        }
+    }
 }

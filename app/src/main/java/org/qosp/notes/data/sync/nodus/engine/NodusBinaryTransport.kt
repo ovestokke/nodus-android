@@ -24,7 +24,7 @@ internal interface NodusBinaryTransport {
 }
 
 /** No Range requests, redirects, ambient cookies or automatic write replay. */
-internal class NodusHttpBinaryTransport(private val client: (NodusConfiguration) -> okhttp3.OkHttpClient = { NodusTransport(it).binaryClient }) : NodusBinaryTransport {
+internal class NodusHttpBinaryTransport(private val client: (NodusConfiguration) -> okhttp3.OkHttpClient = { NodusTransport.client(it, binary = true) }) : NodusBinaryTransport {
     override suspend fun upload(configuration: NodusConfiguration, operation: NodusOutbox, source: File): NodusHttpResult = withContext(Dispatchers.IO) {
         require(operation.credentialEpoch == configuration.credentialEpoch && operation.deviceId == configuration.deviceId)
         require(operation.method == "PUT" && operation.contentType == "application/octet-stream")
