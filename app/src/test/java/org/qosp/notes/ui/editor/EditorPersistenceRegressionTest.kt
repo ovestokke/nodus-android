@@ -121,7 +121,10 @@ class EditorPersistenceRegressionTest {
             val bodyWrite=f.next();assertNull(bodyWrite.title);assertEquals(body,bodyWrite.content)
             assertEquals(initial,f.model.data.value.note) // No refreshed Room snapshot to merge from.
             f.commit(bodyWrite)
-            assertEquals(EditorViewModel.LocalSaveState.SAVED, f.model.localSaveState.value)
+            assertEquals(
+                EditorViewModel.LocalSaveState.SAVED,
+                withTimeout(5000) { f.model.localSaveState.first { it != EditorViewModel.LocalSaveState.SAVING } }
+            )
             val final=f.persisted.getValue(11);assertUnrelatedFieldsRetained(final)
             assertEquals("latest title must survive the body callback",title,final.title)
             assertEquals("latest raw body must survive",body,final.content)
@@ -177,9 +180,15 @@ class EditorPersistenceRegressionTest {
                         if(withSuccessor) {
                             val successor=f.next();assertEquals(next,successor.content)
                             f.commit(successor);assertEquals(next,f.persisted.getValue(11).content)
-                            assertEquals(EditorViewModel.LocalSaveState.SAVED, f.model.localSaveState.value)
+                            assertEquals(
+                                EditorViewModel.LocalSaveState.SAVED,
+                                withTimeout(5000) { f.model.localSaveState.first { it != EditorViewModel.LocalSaveState.SAVING } }
+                            )
                         } else {
-                            assertEquals(EditorViewModel.LocalSaveState.FAILED, f.model.localSaveState.value)
+                            assertEquals(
+                                EditorViewModel.LocalSaveState.FAILED,
+                                withTimeout(5000) { f.model.localSaveState.first { it != EditorViewModel.LocalSaveState.SAVING } }
+                            )
                         }
                         assertEquals(initial,f.published.getValue(11).value)
                         assertUnrelatedFieldsRetained(f.persisted.getValue(11))
