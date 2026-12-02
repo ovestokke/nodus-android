@@ -185,7 +185,7 @@ class NoteRepositoryImpl(
     }
 
     override suspend fun insertNote(note: Note, sync: Boolean): Long {
-        Log.d(tag, "insertNote: Creating note '${note.title}', isLocalOnly=${note.isLocalOnly}")
+        Log.d(tag, "insertNote: Creating note, isLocalOnly=${note.isLocalOnly}")
         val nodusStorage = nodus?.selectedForStorage() == true
         val entity = note.copy(taskList=note.taskList.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) },attachments=note.attachments.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) }).toEntity()
         val scope = if (note.id > 0L) org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(note.id))
@@ -316,7 +316,7 @@ class NoteRepositoryImpl(
     }
 
     private suspend fun updateNote(note: Note, sync: Boolean, expectedStorage: Boolean? = null) {
-        Log.d(tag, "updateNote: Updating note ID=${note.id}, title='${note.title}'")
+        Log.d(tag, "updateNote: Updating note ID=${note.id}")
         val nodusStorage = nodus?.selectedForStorage() == true
         check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
         capture(sync, expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(note.id))) { if(nodusStorage)noteDao.updateNodusPreservingText(note.toEntity()) else noteDao.update(note.toEntity()) }
