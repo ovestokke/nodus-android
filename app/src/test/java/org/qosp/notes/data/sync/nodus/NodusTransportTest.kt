@@ -146,6 +146,28 @@ class NodusTransportTest {
             assertEquals(307,kotlinx.coroutines.runBlocking { transport.redeem(NodusOrigin.parse(server.url("/").toString()),input) }.status)
             server.takeRequest(2,TimeUnit.SECONDS)
             assertEquals(2,server.requestCount)
+
+            // Proxy 502/503/504 without Cache-Control: no-store must throw IOException, not IllegalArgumentException.
+            for (code in listOf(502, 503, 504)) {
+                server.enqueue(MockResponse.Builder().code(code).addHeader("Content-Type","text/html").body("<html>$code</html>").build())
+                val error = assertThrows(IOException::class.java) {
+                    kotlinx.coroutines.runBlocking { transport.redeem(NodusOrigin.parse(server.url("/").toString()),input) }
+                }
+                assertFalse(error is IllegalArgumentException)
+                server.takeRequest(2,TimeUnit.SECONDS)
+            }
+
+            // Nodus 503 with Cache-Control: no-store is returned to controller for recovery_required handling.
+            server.enqueue(MockResponse.Builder().code(503).addHeader("Cache-Control","no-store").addHeader("Content-Type","application/json").body("""{"error":"recovery","code":"recovery_required"}""").build())
+            assertEquals(503,kotlinx.coroutines.runBlocking { transport.redeem(NodusOrigin.parse(server.url("/").toString()),input) }.status)
+            server.takeRequest(2,TimeUnit.SECONDS)
+
+            // 200 without Cache-Control: no-store must still fail closed.
+            server.enqueue(MockResponse.Builder().code(200).addHeader("Content-Type","application/json").body("""{"credential":"token.$secret","tokenId":"token"}""").build())
+            assertThrows(IOException::class.java) {
+                kotlinx.coroutines.runBlocking { transport.redeem(NodusOrigin.parse(server.url("/").toString()),input) }
+            }
+            server.takeRequest(2,TimeUnit.SECONDS)
         }
     }
 

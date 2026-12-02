@@ -258,9 +258,10 @@ internal class NodusCoordinator(
             if (operation.contentType != "application/json") { blocks += "${operation.operationId}:binary_transfer_deferred"; continue }
             val code = dao.latestEvidence(connectionId, operation.operationId)?.errorCode
             if (code?.startsWith("manual:") == true) { blocks += "${operation.operationId}:$code"; continue }
-            val retryAt = code?.takeIf { it.startsWith("retry_at:") }?.removePrefix("retry_at:")?.toLongOrNull()
+            val retryAt = code?.takeIf { it.startsWith("retry_at:") }?.removePrefix("retry_at:")?.substringBefore(':')?.toLongOrNull()
             if (retryAt != null && now() < retryAt) {
                 // Timed deferral must resume AT this candidate, not skip it after the deadline.
+                if (code.endsWith(":recovery_required")) blocks += "recovery_required"
                 operationRow = beforeOperationRow
                 return@withLock progress(retryAt = retryAt)
             }
@@ -281,7 +282,7 @@ internal class NodusCoordinator(
                 return@withLock progress(retryAt = deadline)
             }
             val outcome = runCatching { NodusOutcome.classify(result.status, wireString(result.body), operation.path.endsWith("/discard")) }
-                .getOrElse { NodusOutcome(OutcomeKind.UNKNOWN) }
+                .getOrElse { NodusOutcome(if (result.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else OutcomeKind.UNKNOWN) }
             when (outcome.kind) {
                 OutcomeKind.SUCCESS, OutcomeKind.DISCARDED, OutcomeKind.DURABLE_CONFLICT, OutcomeKind.TERMINAL_CONFLICT -> {
                     val kind = if (outcome.kind in setOf(OutcomeKind.SUCCESS, OutcomeKind.DISCARDED)) NodusEvidenceKind.RECEIPT else NodusEvidenceKind.CONFLICT
@@ -312,7 +313,8 @@ internal class NodusCoordinator(
                 }
                 OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE -> {
                     val deadline = retryDeadline(result.retryAfter)
-                    unknown(operation, result, "retry_at:$deadline")
+                    unknown(operation, result, if (outcome.recoveryRequired) "retry_at:$deadline:recovery_required" else "retry_at:$deadline")
+                    if (outcome.recoveryRequired) blocks += "recovery_required"
                     operationRow = beforeOperationRow
                     return@withLock progress(retryAt = deadline)
                 }
@@ -390,8 +392,10 @@ internal class NodusCoordinator(
         return null
     }
     private fun readFailure(result: NodusHttpResult, completed: Int): NodusSyncProgress {
-        val kind = NodusOutcome.classify(result.status, wireString(result.body)).kind
-        return NodusSyncProgress(completed, true, listOf(kind.name.lowercase()), retryAtMillis = if (kind in setOf(OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE)) retryDeadline(result.retryAfter) else null)
+        val outcome = runCatching { NodusOutcome.classify(result.status, wireString(result.body)) }
+            .getOrElse { NodusOutcome(if (result.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else OutcomeKind.UNKNOWN) }
+        val reason = if (outcome.recoveryRequired) "recovery_required" else outcome.kind.name.lowercase()
+        return NodusSyncProgress(completed, true, listOf(reason), retryAtMillis = if (outcome.kind in setOf(OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE)) retryDeadline(result.retryAfter) else null)
     }
     private fun retryDeadline(value: String?): Long {
         val digits = value?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
