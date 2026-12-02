@@ -37,3 +37,5 @@ data class NodusLocalCapture(
     val state: String = "PENDING",
     val errorCode: String? = null
 )
+
+data class NodusBlockedCapture(val id: Long, val errorCode: String?)

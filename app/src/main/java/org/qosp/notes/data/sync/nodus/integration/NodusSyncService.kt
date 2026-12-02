@@ -70,7 +70,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             }
         }
         try {
-            NodusCaptureCompiler(db,bridge,transfers).compile()
+            val moreTerminalPrune = NodusCaptureCompiler(db,bridge,transfers).compile()
             val candidates=db.nodusDao.attachmentTransfers(connectionId).filter { "${it.noteId}:${it.attachmentId}" > state.attachmentAfter }.take(20)
             for(ref in candidates) {
                 val blob=db.nodusDao.blob(connectionId,ref.blobId)
@@ -111,7 +111,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             blocks+=pull.blocked
             pull.projections?.let { persist(state.copy(projectionAfter=if(it.examined<100) "0" else it.nextRevision)) }
             pull.retryAtMillis?.let { persist(state.copy(retryAtMillis=it)) }
-            blocks+=db.nodusDao.captures(connectionId).filter { it.state=="BLOCKED" }.map { "capture:${it.id}:${it.errorCode}" }
+            blocks+=db.nodusDao.blockedCaptures(connectionId).map { "capture:${it.id}:${it.errorCode}" }
             persist(state.copy(lastError=blocks.distinct().take(100).joinToString("\n").takeIf { it.isNotEmpty() }))
             if(blocks.any { it=="realm_mismatch" }) db.withTransaction {
                 if(db.nodusDao.integration()?.activeConnectionId==connectionId) {
@@ -119,7 +119,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
                     db.nodusDao.integration()?.let { db.nodusDao.putIntegration(it.copy(credentialEpoch=null,lastError="realm_changed_fresh_connection_required")) }
                 }
             }
-            NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
+            NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || moreTerminalPrune || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
         } catch(cancel: CancellationException) { throw cancel }
         catch(_: Exception) {
             val deadline=now()+60_000

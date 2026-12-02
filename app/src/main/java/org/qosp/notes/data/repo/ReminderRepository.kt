@@ -6,7 +6,7 @@ import org.qosp.notes.data.model.Reminder
 
 class ReminderRepository(private val reminderDao: ReminderDao, private val nodus: org.qosp.notes.data.sync.nodus.integration.NodusAppBridge? = null) {
 
-    private suspend fun <T> capture(removal: Boolean = false, block: suspend () -> T): T = nodus?.mutate(userReminderRemoval=removal,block=block) ?: block()
+    private suspend fun <T> capture(removal: Boolean = false, scope: org.qosp.notes.data.sync.nodus.integration.NodusMutationScope = org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Full, block: suspend () -> T): T = nodus?.mutate(userReminderRemoval=removal,scope=scope,block=block) ?: block()
 
     fun getAll(): Flow<List<Reminder>> {
         return reminderDao.getAll()
@@ -21,24 +21,24 @@ class ReminderRepository(private val reminderDao: ReminderDao, private val nodus
     }
 
     suspend fun insert(reminder: Reminder): Long {
-        return capture { reminderDao.insert(reminder) }
+        return capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(reminder.noteId))) { reminderDao.insert(reminder) }
     }
 
     suspend fun update(vararg reminders: Reminder) {
-        capture { reminderDao.update(*reminders) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=reminders.map { it.noteId }.toSet())) { reminderDao.update(*reminders) }
     }
 
     suspend fun deleteById(id: Long) {
-        capture(true) { reminderDao.deleteById(id) }
+        capture(true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(reminderId=id)) { reminderDao.deleteById(id) }
     }
 
     suspend fun consumeById(id: Long) { reminderDao.deleteById(id) }
 
     suspend fun deleteByNoteId(noteId: Long) {
-        capture(true) { reminderDao.deleteByNoteId(noteId) }
+        capture(true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId))) { reminderDao.deleteByNoteId(noteId) }
     }
 
     suspend fun copyReminders(fromNoteId: Long, toNoteId: Long) {
-        capture { reminderDao.copyReminders(fromNoteId, toNoteId) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(toNoteId))) { reminderDao.copyReminders(fromNoteId, toNoteId) }
     }
 }

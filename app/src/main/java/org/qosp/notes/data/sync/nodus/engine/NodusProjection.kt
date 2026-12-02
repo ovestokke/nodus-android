@@ -94,7 +94,7 @@ internal class NodusProjection(private val db: AppDatabase, private val connecti
     }
 
     suspend fun dirtyReason(type: NodusResourceType, wireId: String, incomingRevision: String): String? {
-        for (capture in dao.captures(connectionId).filter { it.state in setOf("PENDING", "COMPILING", "BLOCKED") }) {
+        for (capture in dao.uncompiledCaptures(connectionId)) {
             val before = org.qosp.notes.data.sync.nodus.integration.localJson.decodeFromString(org.qosp.notes.data.sync.nodus.integration.LocalGraph.serializer(), capture.beforeBody)
             val after = org.qosp.notes.data.sync.nodus.integration.localJson.decodeFromString(org.qosp.notes.data.sync.nodus.integration.LocalGraph.serializer(), capture.afterBody)
             val row = dao.mappingByWire(connectionId, type, wireId)?.localRowId

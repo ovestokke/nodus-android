@@ -55,7 +55,7 @@ internal class NodusMarkdownAttachments(private val db:AppDatabase,private val b
         val replacement=insertSource(range,choice,image)
         val replacementBytes=requireNotNull(NodusNoteText.utf8(replacement))
         require(replacementBytes.size<=1048576){"input_invalid"}
-        return bridge.mutate(expectedStorage=true) {
+        return bridge.mutate(expectedStorage=true, scope=NodusMutationScope.Entities(noteIds=setOf(range.noteId))) {
             db.withTransaction {
                 val connection=requireNotNull(dao.connection(choice.binding.connectionId))
                 require(dao.integration()?.configuredConnectionId==choice.binding.connectionId && NodusOrigin.parse(connection.origin).toString()==choice.binding.origin &&
