@@ -12,6 +12,7 @@ internal data class NodusStoredBytes(val id: String, val size: String, val sha25
 
 /** Only opaque generated names in private storage. Remote names/media types never choose paths. */
 internal data class NodusVerifiedFile(val id: String, val fingerprint: String)
+internal data class NodusVerifiedStream(val proof: NodusVerifiedFile, val stream: FileInputStream)
 
 internal class NodusByteStore(directory: File, private val maxTotalBytes: Long = MAX_TOTAL_BYTES, private val publish: (File, File) -> Unit = { from, to ->
     // Android can forbid hard links even inside filesDir. Serialize publication across
@@ -64,7 +65,10 @@ internal class NodusByteStore(directory: File, private val maxTotalBytes: Long =
         FileInputStream(source).use { require(digest(it, null).second == hash) { "source_hash_mismatch" } }
         return source
     }
-    fun openVerified(id: String, size: String, hash: String): FileInputStream {
+    fun openVerified(id: String, size: String, hash: String): FileInputStream =
+        openVerifiedWithProof(id, size, hash).stream
+
+    fun openVerifiedWithProof(id: String, size: String, hash: String): NodusVerifiedStream {
         val source = file(id)
         val before = fingerprintFile(source)
         val input = FileInputStream(source)
@@ -73,7 +77,7 @@ internal class NodusByteStore(directory: File, private val maxTotalBytes: Long =
             require(measured.first.toString() == size && measured.second == hash) { "source_hash_or_length_mismatch" }
             require(before == fingerprintFile(source)) { "source_replaced_during_verification" }
             input.channel.position(0)
-            return input
+            return NodusVerifiedStream(NodusVerifiedFile(id, before), input)
         } catch (error: Throwable) { input.close(); throw error }
     }
     fun verified(id: String, size: String, hash: String): NodusVerifiedFile {

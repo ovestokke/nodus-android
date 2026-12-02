@@ -58,13 +58,15 @@ internal class NodusConfiguration(
 
 /** No shared provider client, permissive TLS, cookie jar, logging, redirects or automatic retries. */
 internal class NodusTransport(configuration: NodusConfiguration) {
-    internal val client: OkHttpClient = client(configuration, false)
-    val api: NodusApi = retrofit(configuration.origin, client)
-    internal val binaryClient: OkHttpClient = client(configuration, true)
-    val binaryApi: NodusApi = retrofit(configuration.origin, binaryClient)
+    internal val client: OkHttpClient by lazy(LazyThreadSafetyMode.PUBLICATION) { client(configuration, false) }
+    val api: NodusApi by lazy(LazyThreadSafetyMode.PUBLICATION) { retrofit(configuration.origin, client) }
+    internal val binaryClient: OkHttpClient by lazy(LazyThreadSafetyMode.PUBLICATION) { client(configuration, true) }
+    val binaryApi: NodusApi by lazy(LazyThreadSafetyMode.PUBLICATION) { retrofit(configuration.origin, binaryClient) }
 
     companion object {
-        private fun client(configuration: NodusConfiguration, binary: Boolean) = OkHttpClient.Builder()
+        // Shared Nodus-only base client so derived per-configuration clients reuse its
+        // connection pool and dispatcher without sharing with other providers.
+        internal val baseClient: OkHttpClient = OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -72,11 +74,22 @@ internal class NodusTransport(configuration: NodusConfiguration) {
             .authenticator(Authenticator.NONE)
             .proxyAuthenticator(Authenticator.NONE)
             .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(if (binary) 600 else 30, TimeUnit.SECONDS)
-            .writeTimeout(if (binary) 600 else 30, TimeUnit.SECONDS)
-            .callTimeout(if (binary) 600 else 30, TimeUnit.SECONDS)
-            .addInterceptor(OriginBearerInterceptor(configuration))
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
+
+        internal fun client(configuration: NodusConfiguration, binary: Boolean): OkHttpClient =
+            baseClient.newBuilder()
+                .apply {
+                    if (binary) {
+                        readTimeout(600, TimeUnit.SECONDS)
+                        writeTimeout(600, TimeUnit.SECONDS)
+                        callTimeout(600, TimeUnit.SECONDS)
+                    }
+                }
+                .addInterceptor(OriginBearerInterceptor(configuration))
+                .build()
 
         private fun retrofit(origin: NodusOrigin, client: OkHttpClient): NodusApi = Retrofit.Builder()
             .baseUrl(origin.url)

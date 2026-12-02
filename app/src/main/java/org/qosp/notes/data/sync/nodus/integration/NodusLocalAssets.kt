@@ -22,6 +22,11 @@ internal class NodusLocalAsset(
     override fun toString() = "NodusLocalAsset([REDACTED])"
 }
 
+internal class NodusOpenedAsset(val asset: NodusLocalAsset, val stream: InputStream) : java.io.Closeable {
+    override fun close() = stream.close()
+    override fun toString() = "NodusOpenedAsset([REDACTED])"
+}
+
 internal class NodusAssetUnavailable : Exception("asset_unavailable")
 
 /** Offline reader only: never reads credentials, follows a URL, fetches bytes, or rewrites source.
@@ -30,7 +35,28 @@ internal class NodusAssetUnavailable : Exception("asset_unavailable")
 internal class NodusLocalAssets(private val db: AppDatabase, private val bytes: NodusByteStore) {
     private val dao get() = db.nodusDao
 
-    suspend fun resolve(localNoteId: Long, destination: String, inlineImage: Boolean, attachmentId: String? = null): NodusLocalAsset = withContext(Dispatchers.IO) {
+    suspend fun resolve(localNoteId: Long, destination: String, inlineImage: Boolean, attachmentId: String? = null): NodusLocalAsset =
+        withContext(Dispatchers.IO) {
+            openInternal(localNoteId, destination, inlineImage, attachmentId).use { it.asset }
+        }
+
+    @androidx.annotation.WorkerThread
+    suspend fun open(localNoteId: Long, destination: String, inlineImage: Boolean, attachmentId: String? = null): NodusOpenedAsset =
+        openInternal(localNoteId, destination, inlineImage, attachmentId)
+
+    @androidx.annotation.WorkerThread
+    suspend fun open(asset: NodusLocalAsset): InputStream {
+        // A picker, recycled view, detach or connection switch may outlive the first lookup.
+        val opened = openInternal(asset.binding.localNoteId, asset.destination, asset.inlineImage, asset.binding.attachmentId)
+        val current = opened.asset
+        if (current.binding != asset.binding || current.sha256 != asset.sha256 || current.size != asset.size || current.fileId != asset.fileId) {
+            opened.close()
+            throw NodusAssetUnavailable()
+        }
+        return opened.stream
+    }
+
+    private suspend fun openInternal(localNoteId: Long, destination: String, inlineImage: Boolean, attachmentId: String?): NodusOpenedAsset {
         val blobId = blobId(destination) ?: throw NodusAssetUnavailable()
         val connectionId = dao.integration()?.configuredConnectionId ?: throw NodusAssetUnavailable()
         val connection = dao.connection(connectionId) ?: throw NodusAssetUnavailable()
@@ -60,24 +86,23 @@ internal class NodusLocalAssets(private val db: AppDatabase, private val bytes: 
         if (inlineImage && (metadata.size.toLong() > NodusImagePreview.MAX_BYTES || metadata.mediaType !in NodusImagePreview.TYPES))
             throw NodusAssetUnavailable()
         val id = bytes.idFromUri(source)
-        val proof = bytes.verified(id, metadata.size, metadata.sha256)
-        if (inlineImage && bytes.openVerified(id, metadata.size, metadata.sha256).use { NodusImagePreview.mediaType(it) } != metadata.mediaType)
-            throw NodusAssetUnavailable()
-        if (!bytes.isCurrent(proof) || dao.integration()?.configuredConnectionId != connectionId || dao.connection(connectionId) != connection)
-            throw NodusAssetUnavailable()
-        NodusLocalAsset(NodusAssetBinding(connectionId, origin, realm, localNoteId, note.id, reference.id, blobId),
-            destination, inlineImage, id, metadata.size, metadata.sha256, metadata.mediaType, reference.fileName, reference.description)
-    }
-
-    @androidx.annotation.WorkerThread
-    suspend fun open(asset: NodusLocalAsset): InputStream {
-        // A picker, recycled view, detach or connection switch may outlive the first lookup.
-        val current = resolve(asset.binding.localNoteId, asset.destination, asset.inlineImage, asset.binding.attachmentId)
-        if (current.binding != asset.binding || current.sha256 != asset.sha256 || current.size != asset.size || current.fileId != asset.fileId)
-            throw NodusAssetUnavailable()
-        // Open after the last suspension/context switch so cancellation cannot discard an
-        // undelivered descriptor. The caller owns and closes this stream on its IO context.
-        return bytes.openVerified(current.fileId, current.size, current.sha256)
+        val verified = bytes.openVerifiedWithProof(id, metadata.size, metadata.sha256)
+        try {
+            if (inlineImage) {
+                if (NodusImagePreview.mediaType(verified.stream) != metadata.mediaType) throw NodusAssetUnavailable()
+                verified.stream.channel.position(0)
+            }
+            if (!bytes.isCurrent(verified.proof) || dao.integration()?.configuredConnectionId != connectionId || dao.connection(connectionId) != connection)
+                throw NodusAssetUnavailable()
+            val asset = NodusLocalAsset(
+                NodusAssetBinding(connectionId, origin, realm, localNoteId, note.id, reference.id, blobId),
+                destination, inlineImage, id, metadata.size, metadata.sha256, metadata.mediaType, reference.fileName, reference.description
+            )
+            return NodusOpenedAsset(asset, verified.stream)
+        } catch (error: Throwable) {
+            verified.stream.close()
+            throw error
+        }
     }
 
     companion object {

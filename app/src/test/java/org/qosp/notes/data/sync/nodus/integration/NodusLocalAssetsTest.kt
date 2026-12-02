@@ -2,6 +2,9 @@ package org.qosp.notes.data.sync.nodus.integration
 
 import android.graphics.Bitmap
 import androidx.room.Room
+import coil.request.Options
+import io.mockk.spyk
+import io.mockk.verify
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.*
@@ -11,6 +14,8 @@ import org.qosp.notes.data.AppDatabase
 import org.qosp.notes.data.sync.nodus.*
 import org.qosp.notes.data.sync.nodus.engine.*
 import org.qosp.notes.data.sync.nodus.storage.*
+import org.qosp.notes.ui.utils.coil.NodusAssetFetcher
+import org.qosp.notes.ui.utils.coil.NodusAssetImage
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -18,6 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
@@ -219,5 +225,23 @@ class NodusLocalAssetsTest {
         assertArrayEquals(unsafe,assets().open(assets().resolve(id,path,false)).use { it.readBytes() })
         assertFalse(picker().choices(id).single().image)
         assertThrows(IllegalArgumentException::class.java){runBlocking{picker().insert(NodusSourceRange(id,source,0,0),picker().choices(id).single(),true)}}
+    }
+
+    @Test fun inlineImageFetchHashesDiskBytesOnceAndReverifiesOnEachAccess():Unit=runBlocking {
+        val id=localId("one")
+        val spyBytes=spyk(bytes)
+        val localAssets=NodusLocalAssets(db,spyBytes)
+        val fetcher=NodusAssetFetcher(NodusAssetImage(id,destination),Options(RuntimeEnvironment.getApplication()),localAssets)
+        val result=fetcher.fetch()
+        assertEquals("image/png",result.mimeType)
+        val fetchedBytes=result.source.use { it.source().readByteArray() }
+        assertArrayEquals(payload,fetchedBytes)
+        verify(exactly=1){spyBytes.openVerifiedWithProof(blob.id,blob.size,blob.sha256)}
+        verify(exactly=0){spyBytes.verified(any(),any(),any())}
+        verify(exactly=0){spyBytes.verify(any(),any(),any())}
+
+        val file=bytes.file(blob.id)
+        file.setWritable(true);file.writeBytes(ByteArray(payload.size){7})
+        assertThrows(IOException::class.java){runBlocking{fetcher.fetch()}}
     }
 }
