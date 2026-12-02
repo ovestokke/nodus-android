@@ -13,7 +13,6 @@ import coil.request.ImageRequest
 import io.noties.markwon.LinkResolver
 import io.noties.markwon.Markwon
 import io.noties.markwon.image.AsyncDrawable
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import okhttp3.Authenticator
 import okhttp3.CookieJar
@@ -34,7 +33,10 @@ class NoteMarkdownRenderer internal constructor(
     private val loader = ImageLoader.Builder(context)
         .okHttpClient(OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE).build())
-        .components { add(NodusAssetFetcher.Factory(assets)) }
+        .components {
+            add(NodusAssetFetcher.Factory(assets))
+            add(CoilImagesPlugin.AuthInterceptor(preferences))
+        }
         .build()
 
     fun forNote(noteId: Long, onFileLink: (String) -> Unit = {}): Markwon {
@@ -47,7 +49,9 @@ class NoteMarkdownRenderer internal constructor(
                         // membership, realm or hash checks after detach/re-pairing/corruption.
                         .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED)
                         .networkCachePolicy(CachePolicy.DISABLED)
-                } else runBlocking { CoilImagesPlugin.request(context, preferences, destination) }.newBuilder()
+                } else {
+                    ImageRequest.Builder(context).data(CoilImagesPlugin.imageUrl(destination)?.toString())
+                }
                 return builder.size(2048, 2048).error(UnavailableImage(context)).fallback(UnavailableImage(context)).build()
             }
             override fun cancel(disposable: Disposable) { disposable.dispose() }

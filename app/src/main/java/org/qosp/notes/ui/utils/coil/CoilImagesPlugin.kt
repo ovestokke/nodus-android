@@ -6,8 +6,10 @@ import android.text.Spanned
 import android.widget.TextView
 import coil.Coil.imageLoader
 import coil.ImageLoader
+import coil.intercept.Interceptor
 import coil.request.Disposable
 import coil.request.ImageRequest
+import coil.request.ImageResult
 import coil.target.Target
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.MarkwonConfiguration
@@ -17,8 +19,9 @@ import io.noties.markwon.image.AsyncDrawableLoader
 import io.noties.markwon.image.AsyncDrawableScheduler
 import io.noties.markwon.image.DrawableUtils
 import io.noties.markwon.image.ImageSpanFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.commonmark.node.Image
 import org.qosp.notes.data.sync.nextcloud.NextcloudConfig
 import org.qosp.notes.preferences.PreferenceRepository
@@ -132,19 +135,37 @@ class CoilImagesPlugin internal constructor(coilStore: CoilStore, imageLoader: I
         }
     }
 
+    internal class AuthInterceptor(private val preferences: PreferenceRepository) : Interceptor {
+        override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+            val destination = chain.request.data as? String ?: return chain.proceed(chain.request)
+            val headers = withContext(Dispatchers.IO) { authHeaders(preferences, destination) }
+            val request = if (headers.isEmpty()) {
+                chain.request
+            } else {
+                chain.request.newBuilder().apply {
+                    headers.forEach { (key, value) -> addHeader(key, value) }
+                }.build()
+            }
+            return chain.proceed(request)
+        }
+    }
+
     companion object {
         fun create(context: Context, preferenceRepository: PreferenceRepository): CoilImagesPlugin {
+            val loader = imageLoader(context).newBuilder()
+                .components { add(AuthInterceptor(preferenceRepository)) }
+                .build()
             return create(
                 object : CoilStore {
                     override fun load(drawable: AsyncDrawable): ImageRequest {
-                        return runBlocking { request(context, preferenceRepository, drawable.destination) }
+                        return ImageRequest.Builder(context).data(imageUrl(drawable.destination)?.toString()).build()
                     }
 
                     override fun cancel(disposable: Disposable) {
                         disposable.dispose()
                     }
                 },
-                imageLoader(context)
+                loader
             )
         }
 
@@ -152,16 +173,25 @@ class CoilImagesPlugin internal constructor(coilStore: CoilStore, imageLoader: I
             it.isHttps && it.username.isEmpty() && it.password.isEmpty()
         }
 
+        internal suspend fun authHeaders(preferences: PreferenceRepository, destination: String): Map<String, String> {
+            val url = imageUrl(destination) ?: return emptyMap()
+            // Canonical relative references belong to the note-scoped Nodus reader.
+            // Stale Nextcloud credentials must not accompany arbitrary Markdown URLs.
+            if (preferences.get<CloudService>().firstOrNull() != CloudService.NEXTCLOUD) return emptyMap()
+            val config = NextcloudConfig.fromPreferences(preferences).firstOrNull() ?: return emptyMap()
+            val origin = config.remoteAddress.toHttpUrlOrNull() ?: return emptyMap()
+            return if (url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port) {
+                config.authenticationHeaders
+            } else {
+                emptyMap()
+            }
+        }
+
         internal suspend fun request(context: Context, preferences: PreferenceRepository, destination: String): ImageRequest {
             val url = imageUrl(destination)
             val builder = ImageRequest.Builder(context).data(url?.toString())
-            // Canonical relative references belong to the note-scoped Nodus reader.
-            // Stale Nextcloud credentials must not accompany arbitrary Markdown URLs.
-            if (url != null && preferences.get<CloudService>().firstOrNull() == CloudService.NEXTCLOUD) {
-                val config = NextcloudConfig.fromPreferences(preferences).firstOrNull()
-                val origin = config?.remoteAddress?.toHttpUrlOrNull()
-                if (origin != null && url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port)
-                    config.authenticationHeaders.forEach { (key, value) -> builder.addHeader(key, value) }
+            if (url != null) {
+                authHeaders(preferences, url.toString()).forEach { (key, value) -> builder.addHeader(key, value) }
             }
             return builder.build()
         }

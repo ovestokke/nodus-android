@@ -20,10 +20,9 @@ internal class NodusAssetFetcher(
 ) : Fetcher {
     override suspend fun fetch(): SourceResult {
         try {
-            val asset = assets.resolve(data.noteId, data.destination, inlineImage = true)
-            val stream = assets.open(asset)
-            return try { SourceResult(ImageSource(stream.source().buffer(), options.context), asset.mediaType, DataSource.DISK) }
-            catch (error: Throwable) { stream.close(); throw error }
+            val opened = assets.open(data.noteId, data.destination, inlineImage = true)
+            return try { SourceResult(ImageSource(opened.stream.source().buffer(), options.context), opened.asset.mediaType, DataSource.DISK) }
+            catch (error: Throwable) { opened.close(); throw error }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { throw IOException("Image unavailable") }
     }

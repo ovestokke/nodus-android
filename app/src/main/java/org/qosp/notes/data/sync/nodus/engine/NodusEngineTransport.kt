@@ -19,7 +19,7 @@ internal interface NodusEngineTransport {
 }
 
 internal class NodusHttpEngineTransport(
-    private val client: (NodusConfiguration) -> okhttp3.OkHttpClient = { NodusTransport(it).client }
+    private val client: (NodusConfiguration) -> okhttp3.OkHttpClient = { NodusTransport.client(it, binary = false) }
 ) : NodusEngineTransport {
     override suspend fun get(configuration: NodusConfiguration, path: String, query: Map<String, String>): NodusHttpResult = execute(configuration, path, query, null)
     override suspend fun send(configuration: NodusConfiguration, operation: NodusOutbox): NodusHttpResult {
