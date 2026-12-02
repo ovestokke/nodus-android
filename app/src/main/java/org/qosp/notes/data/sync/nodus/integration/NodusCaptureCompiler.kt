@@ -1,5 +1,6 @@
 package org.qosp.notes.data.sync.nodus.integration
 
+import android.util.Log
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.decodeFromString
@@ -34,8 +35,9 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
                     dao.updateCapture(frozen.copy(state=if (withdrawn) "WITHDRAWN" else if (privateOnly) "PRIVATE" else "COMPILED",errorCode=if(withdrawn)"captured_lifetime_withdrawn" else null))
                 }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) {
+            catch (e: Exception) {
                 if(bridge.active()?.activeConnectionId!=connectionId) return
+                Log.w(TAG, "Capture compilation failed: captureId=${frozen.id} errorCode=local_graph_not_compilable exception=${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}")
                 dao.updateCapture(frozen.copy(state="BLOCKED",errorCode="local_graph_not_compilable"))
             }
         }
@@ -181,5 +183,9 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
         for(tag in before.tags.filter { old -> after.tags.none{it.id==old.id} }) remove(NodusResourceType.TAG,tag.id)
         for(book in before.notebooks.filter { old -> after.notebooks.none{it.id==old.id} }) remove(NodusResourceType.NOTEBOOK,book.id)
         return withdrawn
+    }
+
+    private companion object {
+        const val TAG = "NodusCaptureCompiler"
     }
 }

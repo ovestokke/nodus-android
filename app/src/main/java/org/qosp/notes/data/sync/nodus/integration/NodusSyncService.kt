@@ -1,5 +1,6 @@
 package org.qosp.notes.data.sync.nodus.integration
 
+import android.util.Log
 import androidx.room.withTransaction
 import androidx.work.ListenableWorker
 import kotlinx.coroutines.CancellationException
@@ -28,7 +29,8 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
     suspend fun run(maxOperations: Int = 20, maxExamined: Int = 100, includeConflicts: Boolean = false): NodusExecution = locks.getOrPut(db.openHelper.databaseName ?: "memory") { Mutex() }.withLock {
         try { reconcileReminders.reconcile() }
         catch(cancel:CancellationException) { throw cancel }
-        catch(_:Exception) {
+        catch(e:Exception) {
+            Log.w(TAG, "Reminder reconciliation failed: errorCode=alarm_reconciliation_failed exception=${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}")
             db.withTransaction { db.nodusDao.integration()?.let { db.nodusDao.putIntegration(it.copy(lastError="alarm_reconciliation_failed")) } }
             return@withLock NodusExecution(true,listOf("alarm_reconciliation_failed"))
         }
@@ -121,11 +123,15 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             }
             NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
         } catch(cancel: CancellationException) { throw cancel }
-        catch(_: Exception) {
+        catch(e: Exception) {
+            Log.w(TAG, "Sync execution interrupted: connectionId=$connectionId errorCode=execution_interrupted exception=${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}")
             val deadline=now()+60_000
             persist(state.copy(retryAtMillis=deadline,lastError="execution_interrupted"))
             NodusExecution(true,blocks+"execution_interrupted",deadline)
         }
     }
-    private companion object { val locks=java.util.concurrent.ConcurrentHashMap<String,Mutex>() }
+    private companion object {
+        const val TAG = "NodusSyncService"
+        val locks=java.util.concurrent.ConcurrentHashMap<String,Mutex>()
+    }
 }
