@@ -239,7 +239,7 @@ class NodusLifecycleAlarmPolicyTest {
         compiler.compile(1)
         val withdrawn=db.nodusDao.captures("c").single{it.id==oldCapture.id}
         assertEquals("WITHDRAWN",withdrawn.state)
-        assertEquals(oldCapture.beforeBody,withdrawn.beforeBody);assertEquals(oldCapture.afterBody,withdrawn.afterBody)
+        assertEquals("",withdrawn.beforeBody);assertEquals("",withdrawn.afterBody);assertEquals("[]",withdrawn.removedReminders)
         assertTrue(db.nodusDao.operations("c").isEmpty());assertEquals(plannedCurrent,db.nodusDao.mappingByLocalRow("c",NodusResourceType.NOTE,id))
         compiler.compile(1) // Older private work cannot detach the reserved newer lifetime.
         assertTrue(db.nodusDao.operations("c").isEmpty());assertEquals(plannedCurrent,db.nodusDao.mappingByLocalRow("c",NodusResourceType.NOTE,id))

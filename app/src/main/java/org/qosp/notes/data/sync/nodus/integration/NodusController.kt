@@ -57,7 +57,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     }
     private suspend fun storageGate() {
         check(db.openHelper.writableDatabase.version==7)
-        dao.integration();dao.allCaptures();dao.allAttachmentTransfers()
+        dao.integration();dao.hasAnyCaptures();dao.allAttachmentTransfers()
         bytes.checkAvailable()
     }
     private suspend fun testConfiguration(candidate:NodusConfiguration):String {
@@ -183,7 +183,7 @@ class NodusController internal constructor(private val db:AppDatabase,private va
             require(current.credentialEpoch==config.credentialEpoch && selected())
         db.withTransaction {
             bridge.activate(id)
-            if(dao.captures(id).isEmpty() && dao.mappings(id).isEmpty()) bridge.seedFreshConnection()
+            if(!dao.hasCaptures(id) && !dao.hasMappings(id)) bridge.seedFreshConnection()
         }
         }
         schedule()
@@ -217,29 +217,17 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val pairingPending=retainedPairing!=null
         val pairingCancelable=retainedPairing!=null
         val id=state?.configuredConnectionId ?: return NodusStatus(pairingPending=pairingPending,pairingCancelable=pairingCancelable)
-        val operations=dao.operations(id)
-        val captures=dao.captures(id)
-        val refs=dao.attachmentTransfers(id)
-        val blobs=dao.blobs(id)
-        val conflicts=dao.conflicts(id)
-        val unprepared=dao.intents(id).count { intent -> operations.none{it.intentId==intent.intentId} }
         val alarmBacklog=db.reminderDao.alarmBacklog()
-        val issues=((if(alarmBacklog>0)listOf("alarm_reconciliation_pending")else emptyList())+operations.mapNotNull { dao.latestEvidence(id,it.operationId)?.errorCode }+listOfNotNull(state.lastError)+captures.filter{it.state=="BLOCKED"}.mapNotNull{it.errorCode}+refs.mapNotNull{it.errorCode}+blobs.mapNotNull{it.errorCode}).distinct()
+        val issues=((if(alarmBacklog>0)listOf("alarm_reconciliation_pending")else emptyList())+dao.latestOperationErrorCodes(id)+listOfNotNull(state.lastError)+dao.blockedCaptureErrorCodes(id)+dao.attachmentErrorCodes(id)+dao.blobErrorCodes(id)).distinct()
         val active=bridge.active()!=null
         val changesCursor=dao.cursor(id,"v2",NodusStream.CHANGES)
         val conflictsLoading=dao.cursor(id,"v2",NodusStream.CONFLICTS)?.until!=null
-        val conflictIds=mutableSetOf<String>()
-        var retainedDrafts=0
-        for(op in operations) for(evidence in dao.operationConflicts(id,op.operationId)) {
-            val conflictId=evidence.conflictId
-            if(conflictId!=null && conflicts.none{it.conflictId==conflictId && it.state!="pending"}) conflictIds+=conflictId
-            if(conflictId==null || (conflictAppliedRevision(dao,id,conflictId)==null && !conflictDiscarded(dao,id,conflictId))) retainedDrafts++
-        }
+        val pending=alarmBacklog+(if(changesCursor==null || changesCursor.until!=null)1 else 0)+(if(conflictsLoading)1 else 0)+dao.projectionBacklog(id)+dao.nonRetiredOperationCount(id)+dao.unpreparedIntentCount(id)+dao.pendingCaptureCount(id)+dao.pendingAttachmentCount(id)
+        val conflicted=dao.activeConflictCount(id)
+        val blocked=(if(state.lastError!=null)1 else 0)+dao.blockedCaptureCount(id)+dao.errorAttachmentCount(id)+dao.errorBlobCount(id)+dao.retainedConflictDraftCount(id)
+        val unknown=dao.unknownOperationCount(id)
         return NodusStatus(id,state.origin.orEmpty(),config!=null && config.credentialEpoch==state.credentialEpoch && config.deviceId==state.installationDeviceId && config.origin.toString()==state.origin,pairingPending,pairingCancelable,active,
-            alarmBacklog+(if(changesCursor==null || changesCursor.until!=null)1 else 0)+(if(conflictsLoading)1 else 0)+dao.projectionBacklog(id)+operations.count{it.state!=NodusOutboxState.RETIRED}+unprepared+captures.count{it.state in setOf("PENDING","COMPILING")}+refs.count{it.state!=NodusReadiness.AVAILABLE && it.state!=NodusReadiness.ERROR},
-            (conflictIds+conflicts.filter{it.state=="pending"}.map{it.conflictId}).size,
-            (if(state.lastError!=null)1 else 0)+captures.count{it.state=="BLOCKED"}+refs.count{it.state==NodusReadiness.ERROR}+blobs.count{it.state==NodusReadiness.ERROR}+retainedDrafts,
-            operations.count{it.state==NodusOutboxState.UNKNOWN},issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList(),conflictsLoading)
+            pending,conflicted,blocked,unknown,issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList(),conflictsLoading)
     }
     private fun engine(id:String)=NodusCoordinator(db,id,{credentials.configuration()},http,bytes)
     suspend fun refreshConflicts():List<NodusConflictView> {

@@ -38,6 +38,58 @@ abstract class NodusDao {
 
     @Query("SELECT * FROM nodus_captures")
     abstract suspend fun allCaptures(): List<NodusLocalCapture>
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_captures)")
+    abstract suspend fun hasAnyCaptures(): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_captures WHERE connectionId=:connectionId)")
+    abstract suspend fun hasCaptures(connectionId: String): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_mappings WHERE connectionId=:connectionId)")
+    abstract suspend fun hasMappings(connectionId: String): Boolean
+    @Query("SELECT * FROM nodus_captures WHERE state IN ('PENDING','COMPILING','BLOCKED')")
+    abstract suspend fun allUncompiledCaptures(): List<NodusLocalCapture>
+    @Query("SELECT * FROM nodus_captures WHERE connectionId=:connectionId AND state IN ('PENDING','COMPILING','BLOCKED') ORDER BY id")
+    abstract suspend fun uncompiledCaptures(connectionId: String): List<NodusLocalCapture>
+    @Query("SELECT id, errorCode FROM nodus_captures WHERE connectionId=:connectionId AND state='BLOCKED' ORDER BY id")
+    abstract suspend fun blockedCaptures(connectionId: String): List<NodusBlockedCapture>
+    @Query("SELECT COUNT(*) FROM nodus_intents i WHERE i.connectionId=:connectionId AND NOT EXISTS(SELECT 1 FROM nodus_outbox o WHERE o.connectionId=i.connectionId AND o.intentId=i.intentId)")
+    abstract suspend fun unpreparedIntentCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_outbox WHERE connectionId=:connectionId AND state!='RETIRED'")
+    abstract suspend fun nonRetiredOperationCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_outbox WHERE connectionId=:connectionId AND state='UNKNOWN'")
+    abstract suspend fun unknownOperationCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_captures WHERE connectionId=:connectionId AND state IN ('PENDING','COMPILING')")
+    abstract suspend fun pendingCaptureCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_captures WHERE connectionId=:connectionId AND state='BLOCKED'")
+    abstract suspend fun blockedCaptureCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_attachments WHERE connectionId=:connectionId AND state NOT IN ('AVAILABLE','ERROR')")
+    abstract suspend fun pendingAttachmentCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_attachments WHERE connectionId=:connectionId AND state='ERROR'")
+    abstract suspend fun errorAttachmentCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_blobs WHERE connectionId=:connectionId AND state='ERROR'")
+    abstract suspend fun errorBlobCount(connectionId: String): Int
+    @Query("SELECT DISTINCT e.errorCode FROM nodus_evidence e JOIN (SELECT operationId, MAX(rowid) AS maxRowId FROM nodus_evidence WHERE connectionId=:connectionId AND operationId IS NOT NULL GROUP BY operationId) latest ON latest.operationId=e.operationId AND latest.maxRowId=e.rowid JOIN nodus_outbox o ON o.connectionId=e.connectionId AND o.operationId=e.operationId WHERE e.connectionId=:connectionId AND e.errorCode IS NOT NULL")
+    abstract suspend fun latestOperationErrorCodes(connectionId: String): List<String>
+    @Query("SELECT DISTINCT errorCode FROM nodus_captures WHERE connectionId=:connectionId AND state='BLOCKED' AND errorCode IS NOT NULL")
+    abstract suspend fun blockedCaptureErrorCodes(connectionId: String): List<String>
+    @Query("SELECT DISTINCT errorCode FROM nodus_attachments WHERE connectionId=:connectionId AND errorCode IS NOT NULL")
+    abstract suspend fun attachmentErrorCodes(connectionId: String): List<String>
+    @Query("SELECT DISTINCT errorCode FROM nodus_blobs WHERE connectionId=:connectionId AND errorCode IS NOT NULL")
+    abstract suspend fun blobErrorCodes(connectionId: String): List<String>
+    @Query("SELECT COUNT(*) FROM (SELECT conflictId FROM nodus_conflicts WHERE connectionId=:connectionId AND state='pending' UNION SELECT e.conflictId FROM nodus_evidence e JOIN nodus_outbox o ON o.connectionId=e.connectionId AND o.operationId=e.operationId WHERE e.connectionId=:connectionId AND e.kind='CONFLICT' AND e.conflictId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM nodus_conflicts c WHERE c.connectionId=:connectionId AND c.conflictId=e.conflictId AND c.state!='pending'))")
+    abstract suspend fun activeConflictCount(connectionId: String): Int
+    @Query("SELECT COUNT(*) FROM nodus_evidence e JOIN nodus_outbox o ON o.connectionId=e.connectionId AND o.operationId=e.operationId WHERE e.connectionId=:connectionId AND e.kind='CONFLICT' AND (e.conflictId IS NULL OR (NOT EXISTS(SELECT 1 FROM nodus_conflicts c WHERE c.connectionId=:connectionId AND c.conflictId=e.conflictId AND (c.state='discarded' OR (c.state='applied' AND c.resolutionRevision IS NOT NULL))) AND NOT EXISTS(SELECT 1 FROM nodus_evidence re JOIN nodus_outbox ro ON ro.connectionId=re.connectionId AND ro.operationId=re.operationId WHERE re.connectionId=:connectionId AND re.kind='RECEIPT' AND (ro.path='/api/v2/conflicts/' || e.conflictId || '/discard' OR (ro.path='/api/v2/conflicts/' || e.conflictId || '/apply' AND re.resourceRevision IS NOT NULL)))))")
+    abstract suspend fun retainedConflictDraftCount(connectionId: String): Int
+    @Query("SELECT * FROM nodus_mappings WHERE connectionId=:connectionId AND resourceType='NOTE' AND parentId='' AND localRowDetached=0 AND localRowId IS NOT NULL")
+    abstract suspend fun activeNoteRootMappings(connectionId: String): List<NodusMapping>
+    @Query("SELECT DISTINCT noteId FROM note_tags WHERE tagId IN (:tagIds)")
+    abstract suspend fun noteIdsForTags(tagIds: List<Long>): List<Long>
+    @Query("SELECT id FROM notes WHERE notebookId IN (:notebookIds)")
+    abstract suspend fun noteIdsForNotebooks(notebookIds: List<Long>): List<Long>
+    @Query("UPDATE nodus_captures SET beforeBody='', afterBody='', removedReminders='[]' WHERE id IN (SELECT id FROM nodus_captures WHERE state IN ('COMPILED','PRIVATE','WITHDRAWN') AND (beforeBody!='' OR afterBody!='' OR removedReminders!='[]') ORDER BY id LIMIT :limit)")
+    abstract suspend fun pruneTerminalCapturePayloads(limit: Int = 100): Int
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_captures WHERE state IN ('COMPILED','PRIVATE','WITHDRAWN') AND (beforeBody!='' OR afterBody!='' OR removedReminders!='[]'))")
+    abstract suspend fun hasUnprunedTerminalCaptures(): Boolean
+    @Query("SELECT * FROM nodus_captures WHERE id=(SELECT id FROM nodus_captures WHERE connectionId=:connectionId ORDER BY id DESC LIMIT 1) AND state='PENDING'")
+    abstract suspend fun latestPendingCapture(connectionId: String): NodusLocalCapture?
     @Query("SELECT * FROM nodus_attachments")
     abstract suspend fun allAttachmentTransfers(): List<NodusAttachmentTransfer>
     @Query("SELECT * FROM nodus_integration WHERE id=1")

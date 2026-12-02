@@ -253,13 +253,15 @@ class NodusBomStorageCharacterizationTest {
     @Test fun deviceOnlyWholeRowUpdatePreservesTextWithoutSharedLossCapture():Unit=runBlocking {
         pull(remote("1","original","original"))
         notes.patchEditorText(local().id,"\uFEFFtitle","\uFEFFsource")
+        val before=local()
+        assertEquals(before.content,graph(dao.latestCapture("c")!!.afterBody).notes.single().content)
         compile()
-        val before=local();val captures=dao.captures("c").size
+        val captures=dao.captures("c")
+        assertEquals("COMPILED",captures.last().state)
+        assertTrue(captures.last().afterBody.isEmpty())
         notes.updateNotes(before.copy(isCompactPreview=!before.isCompactPreview))
-        assertEquals(captures,dao.captures("c").size)
+        assertEquals(captures,dao.captures("c"))
         assertEquals("\uFEFFtitle",local().title);assertEquals("\uFEFFsource",local().content)
-        val capture=dao.latestCapture("c")!!
-        assertEquals(before.content,graph(capture.afterBody).notes.single().content)
         compile()
         assertEquals(WireField.Present("\uFEFFsource"),edit(drafts().first().second).text)
         assertNoAcceptance()

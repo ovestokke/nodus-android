@@ -11,10 +11,12 @@ class NotebookRepository(
     private val nodus: org.qosp.notes.data.sync.nodus.integration.NodusAppBridge? = null,
 ) {
 
-    private suspend fun <T> capture(block: suspend () -> T): T = nodus?.mutate(block=block) ?: block()
+    private suspend fun <T> capture(scope: org.qosp.notes.data.sync.nodus.integration.NodusMutationScope = org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Full, block: suspend () -> T): T = nodus?.mutate(scope=scope,block=block) ?: block()
 
     suspend fun insert(notebook: Notebook): Long {
-        return capture { notebookDao.insert(notebook) }
+        val scope = if (notebook.id > 0L) org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(notebookIds=setOf(notebook.id), expandNotebookNotes=true)
+        else org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.CreatedNotebook
+        return capture(scope=scope) { notebookDao.insert(notebook) }
     }
 
     suspend fun delete(vararg notebooks: Notebook) {
@@ -23,11 +25,11 @@ class NotebookRepository(
             .flatten()
             .filterNot { it.isLocalOnly }
 
-        capture { notebookDao.delete(*notebooks) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(notebookIds=notebooks.map { it.id }.toSet(), expandNotebookNotes=true)) { notebookDao.delete(*notebooks) }
     }
 
     suspend fun update(vararg notebooks: Notebook, shouldSync: Boolean = true) {
-        capture { notebookDao.update(*notebooks) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(notebookIds=notebooks.map { it.id }.toSet())) { notebookDao.update(*notebooks) }
     }
 
     fun getById(notebookId: Long): Flow<Notebook?> {
