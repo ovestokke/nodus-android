@@ -17,7 +17,7 @@ class TagRepository(
     private val nodus: org.qosp.notes.data.sync.nodus.integration.NodusAppBridge? = null,
 ) {
 
-    private suspend fun <T> capture(expectedStorage: Boolean? = null, block: suspend () -> T): T = nodus?.mutate(expectedStorage=expectedStorage,block=block) ?: block()
+    private suspend fun <T> capture(expectedStorage: Boolean? = null, scope: org.qosp.notes.data.sync.nodus.integration.NodusMutationScope = org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Full, block: suspend () -> T): T = nodus?.mutate(expectedStorage=expectedStorage,scope=scope,block=block) ?: block()
 
     fun getAll(): Flow<List<Tag>> {
         return tagDao.getAll()
@@ -36,7 +36,7 @@ class TagRepository(
     }
 
     suspend fun insert(tag: Tag): Long {
-        return capture { tagDao.insert(tag) }
+        return capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.CreatedTag) { tagDao.insert(tag) }
     }
 
     suspend fun delete(vararg tags: Tag, shouldSync: Boolean = true) {
@@ -46,7 +46,7 @@ class TagRepository(
             .flatten()
             .filterNot { it.isLocalOnly }
 
-        capture(expectedStorage=nodusStorage) { tagDao.delete(*tags) }
+        capture(expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(tagIds=tags.map { it.id }.toSet(), expandTagNotes=true)) { tagDao.delete(*tags) }
 
         // Nodus already captured the tag/membership change; this legacy nudge owns no note fields.
         if (shouldSync && !nodusStorage) {
@@ -57,12 +57,12 @@ class TagRepository(
     }
 
     suspend fun update(vararg tags: Tag) {
-        capture { tagDao.update(*tags) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(tagIds=tags.map { it.id }.toSet())) { tagDao.update(*tags) }
     }
 
     suspend fun addTagToNote(tagId: Long, noteId: Long, shouldSync: Boolean = true) {
         val nodusStorage = nodus?.selectedForStorage() == true
-        capture(expectedStorage=nodusStorage) { noteTagDao.insert(NoteTagJoin(tagId, noteId)) }
+        capture(expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId), tagIds=setOf(tagId))) { noteTagDao.insert(NoteTagJoin(tagId, noteId)) }
 
         if (shouldSync && !nodusStorage) {
             syncScope.launch {
@@ -74,7 +74,7 @@ class TagRepository(
 
     suspend fun deleteTagFromNote(tagId: Long, noteId: Long, shouldSync: Boolean = true) {
         val nodusStorage = nodus?.selectedForStorage() == true
-        capture(expectedStorage=nodusStorage) { noteTagDao.delete(NoteTagJoin(tagId, noteId)) }
+        capture(expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId), tagIds=setOf(tagId))) { noteTagDao.delete(NoteTagJoin(tagId, noteId)) }
 
         if (shouldSync && !nodusStorage) {
             syncScope.launch {
@@ -85,6 +85,6 @@ class TagRepository(
     }
 
     suspend fun copyTags(fromNoteId: Long, toNoteId: Long) {
-        capture { noteTagDao.copyTags(fromNoteId, toNoteId) }
+        capture(scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(toNoteId))) { noteTagDao.copyTags(fromNoteId, toNoteId) }
     }
 }

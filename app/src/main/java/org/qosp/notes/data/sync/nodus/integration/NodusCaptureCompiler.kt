@@ -12,10 +12,11 @@ import org.qosp.notes.data.sync.nodus.storage.*
 
 /** Compilation is recoverable local work, never a network call or a local-edit prerequisite. */
 internal class NodusCaptureCompiler(private val db: AppDatabase, private val bridge: NodusAppBridge, private val attachments: NodusAttachments) {
-    suspend fun compile(limit: Int = 20) {
-        val active = bridge.active() ?: return
+    suspend fun compile(limit: Int = 20, pruneLimit: Int = 100): Boolean {
+        val active = bridge.active() ?: return false
         val connectionId = requireNotNull(active.activeConnectionId)
         val dao = db.nodusDao
+        val moreTerminalPrune = dao.pruneTerminalCapturePayloads(pruneLimit) >= pruneLimit && dao.hasUnprunedTerminalCaptures()
         for (pending in dao.pendingCaptures(connectionId, limit)) {
             val frozen = db.withTransaction {
                 val current = dao.pendingCaptures(connectionId, limit).firstOrNull { it.id == pending.id } ?: return@withTransaction null
@@ -32,15 +33,22 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
                     val withdrawn=compileGraph(connectionId, before, after, removed)
                     val changed=after.notes.filter { note -> before.notes.firstOrNull { it.id==note.id } != note } + before.notes.filter { note -> after.notes.none { it.id==note.id } }
                     val privateOnly=changed.isNotEmpty() && changed.all { it.isLocalOnly } && before.tags==after.tags && before.notebooks==after.notebooks
-                    dao.updateCapture(frozen.copy(state=if (withdrawn) "WITHDRAWN" else if (privateOnly) "PRIVATE" else "COMPILED",errorCode=if(withdrawn)"captured_lifetime_withdrawn" else null))
+                    dao.updateCapture(frozen.copy(
+                        beforeBody="",
+                        afterBody="",
+                        removedReminders="[]",
+                        state=if (withdrawn) "WITHDRAWN" else if (privateOnly) "PRIVATE" else "COMPILED",
+                        errorCode=if(withdrawn)"captured_lifetime_withdrawn" else null
+                    ))
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
-                if(bridge.active()?.activeConnectionId!=connectionId) return
+                if(bridge.active()?.activeConnectionId!=connectionId) return moreTerminalPrune
                 Log.w(TAG, "Capture compilation failed: captureId=${frozen.id} errorCode=local_graph_not_compilable exception=${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}")
                 dao.updateCapture(frozen.copy(state="BLOCKED",errorCode="local_graph_not_compilable"))
             }
         }
+        return moreTerminalPrune
     }
 
     private suspend fun compileGraph(connectionId: String, before: LocalGraph, after: LocalGraph, removedReminders: List<Long>): Boolean {

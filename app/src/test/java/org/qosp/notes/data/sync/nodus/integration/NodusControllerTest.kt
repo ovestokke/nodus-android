@@ -297,7 +297,7 @@ class NodusControllerTest {
         assertTrue(controller.conflictList().isEmpty())
         assertTrue(controller.status().synchronized)
         assertArrayEquals(exact,dao.outbox(id,edit.operationId)!!.body)
-        assertTrue(dao.captures(id).any { it.afterBody.contains("local proposal") })
+        assertTrue(dao.captures(id).all { it.state=="COMPILED" && it.beforeBody.isEmpty() && it.afterBody.isEmpty() })
         assertTrue(conflictQueries.all { it["after"]=="0" })
     }
 

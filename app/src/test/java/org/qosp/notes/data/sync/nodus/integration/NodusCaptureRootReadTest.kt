@@ -60,8 +60,7 @@ class NodusCaptureRootReadTest {
         for(index in 2..6)add(index)
         val six=count()
         println("CAPTURE_ROOT_READ_SQL one_note=${one.size} six_notes=${six.size} one=$one six=$six no_row_mapping_capture_generation_changes=true")
-        assertEquals(3,one.size)
-        assertEquals("Existing-note graph root reads must stay constant, not three reads per note",one.size,six.size)
-        assertEquals(3,six.size)
+        assertEquals(2,one.size) // One root query before and one after the mutation.
+        assertEquals("Existing-note graph root reads must stay constant as the note count grows",one.size,six.size)
     }
 }

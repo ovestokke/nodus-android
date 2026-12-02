@@ -54,7 +54,7 @@ class NoteRepositoryImpl(
     private val nodusController: org.qosp.notes.data.sync.nodus.integration.NodusController? = null
 ) : NoteRepository {
 
-    private suspend fun <T> capture(shared: Boolean = true, expectedStorage: Boolean? = null, block: suspend () -> T): T = nodus?.mutate(shared, expectedStorage=expectedStorage, block=block) ?: block()
+    private suspend fun <T> capture(shared: Boolean = true, expectedStorage: Boolean? = null, scope: org.qosp.notes.data.sync.nodus.integration.NodusMutationScope = org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Full, block: suspend () -> T): T = nodus?.mutate(shared, expectedStorage=expectedStorage, scope=scope, block=block) ?: block()
 
     private val tag = NoteRepositoryImpl::class.java.simpleName
     private val syncMutex = Mutex()
@@ -188,7 +188,9 @@ class NoteRepositoryImpl(
         Log.d(tag, "insertNote: Creating note, isLocalOnly=${note.isLocalOnly}")
         val nodusStorage = nodus?.selectedForStorage() == true
         val entity = note.copy(taskList=note.taskList.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) },attachments=note.attachments.map { it.copy(localKey=java.util.UUID.randomUUID().toString()) }).toEntity()
-        val noteId = capture(sync, expectedStorage=nodusStorage) { if(nodusStorage)noteDao.insertNodusPreservingText(entity) else noteDao.insert(entity) }
+        val scope = if (note.id > 0L) org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(note.id))
+        else org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.CreatedNote
+        val noteId = capture(sync, expectedStorage=nodusStorage, scope=scope) { if(nodusStorage)noteDao.insertNodusPreservingText(entity) else noteDao.insert(entity) }
         if (note.isLocalOnly.not() && backendProvider.isSyncing && sync) {
             val note1 = note.copy(id = noteId)
             processRemoteActions(note1.id, Create(note1))
@@ -202,7 +204,7 @@ class NoteRepositoryImpl(
         require(noteId > 0 && (title != null || content != null))
         val titleBytes = NodusNoteText.utf8(title)
         val contentBytes = NodusNoteText.utf8(content)
-        capture(expectedStorage=true) {
+        capture(expectedStorage=true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId))) {
             NodusNoteText.requireUtf8(noteDao.textEncoding())
             check(noteDao.patchEditorText(noteId, titleBytes, contentBytes, Instant.now().epochSecond) == 1) { "editor_target_missing" }
         }
@@ -210,7 +212,7 @@ class NoteRepositoryImpl(
 
     override suspend fun patchEditorColor(noteId: Long, color: NoteColor) {
         require(noteId > 0)
-        capture(expectedStorage=true) {
+        capture(expectedStorage=true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId))) {
             noteDao.checkNodusTextStorage()
             check(noteDao.patchEditorColor(noteId, color, Instant.now().epochSecond) == 1) { "editor_target_missing" }
         }
@@ -218,7 +220,7 @@ class NoteRepositoryImpl(
 
     private suspend fun editorAction(noteId: Long, update: suspend () -> Int) {
         require(noteId > 0)
-        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutate(expectedStorage=true) {
+        checkNotNull(nodus) { "nodus_storage_unavailable" }.mutate(expectedStorage=true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId))) {
             noteDao.checkNodusTextStorage()
             check(update() == 1) { "editor_target_missing" }
         }
@@ -264,7 +266,7 @@ class NoteRepositoryImpl(
             check(committed.all { it.localKey!=null } && committed.map { it.localKey }.distinct().size==committed.size) {
                 "private_description_target_changed"
             }
-        }) {
+        }, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(noteId))) {
             noteDao.checkNodusTextStorage()
             val localOnly=checkNotNull(noteDao.editorLocalOnly(noteId)) { "editor_target_missing" }
             check(localOnly) { "nodus_attachment_description_scope_changed" }
@@ -317,7 +319,7 @@ class NoteRepositoryImpl(
         Log.d(tag, "updateNote: Updating note ID=${note.id}")
         val nodusStorage = nodus?.selectedForStorage() == true
         check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
-        capture(sync, expectedStorage=nodusStorage) { if(nodusStorage)noteDao.updateNodusPreservingText(note.toEntity()) else noteDao.update(note.toEntity()) }
+        capture(sync, expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=setOf(note.id))) { if(nodusStorage)noteDao.updateNodusPreservingText(note.toEntity()) else noteDao.update(note.toEntity()) }
         if (note.isLocalOnly.not() && backendProvider.isSyncing && sync) {
             processRemoteActions(note.id, Update(note))
         }
@@ -370,7 +372,7 @@ class NoteRepositoryImpl(
 
     override suspend fun deleteAutomaticNotes(vararg notes: Note) {
         if (nodus?.selectedForStorage() != true) return deleteNotes(*notes,expectedStorage=false)
-        nodus.mutate(expectedStorage=true) {
+        nodus.mutate(expectedStorage=true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet())) {
             for (candidate in notes) {
                 val current = noteDao.getById(candidate.id).first() ?: continue
                 if (current.isDeleted && current.creationDate == candidate.creationDate && current.isLocalOnly == candidate.isLocalOnly &&
@@ -386,7 +388,7 @@ class NoteRepositoryImpl(
 
         val nodusStorage = nodus?.selectedForStorage() == true
         check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
-        capture(sync, expectedStorage=nodusStorage) {
+        capture(sync, expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet())) {
             if(nodusStorage)noteDao.updateNodusPreservingText(*entities) else noteDao.update(*entities)
             reminderDao.deleteIfNoteIdIn(notes.map { it.id })
             cleanMappingsForLocalNotes(*notes)
@@ -403,7 +405,7 @@ class NoteRepositoryImpl(
             .toTypedArray()
         val nodusStorage = nodus?.selectedForStorage() == true
         check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
-        capture(expectedStorage=nodusStorage) {
+        capture(expectedStorage=nodusStorage, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet())) {
             if(nodusStorage)noteDao.updateNodusPreservingText(*array) else noteDao.update(*array)
             cleanMappingsForLocalNotes(*notes)
         }
@@ -439,7 +441,7 @@ class NoteRepositoryImpl(
             }
         } else {
             val array = notes.map { it.toEntity() }.toTypedArray()
-            if (nodus != null) nodus.mutateDestructive(expectedStorage=false,shared=sync) {
+            if (nodus != null) nodus.mutateDestructive(expectedStorage=false,shared=sync,scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet())) {
                 notes.forEach { reminderDao.retainAlarmCancellations(it.id) }
                 noteDao.delete(*array)
             } else capture(sync,expectedStorage=false) { noteDao.delete(*array) }
@@ -454,7 +456,7 @@ class NoteRepositoryImpl(
         Log.d(tag, "discardEmptyNotes: Found ${notes.size} empty notes to discard")
         if (nodus?.selectedForStorage() == true) {
             var removed = false
-            nodus.mutate(expectedStorage=true) {
+            nodus.mutate(expectedStorage=true, scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet())) {
                 for (candidate in notes) {
                     val current = noteDao.getById(candidate.id).first() ?: continue
                     if (current.isEmpty() && nodus.cleanupEligible(current.id)) { noteDao.delete(current.toEntity()); removed=true }
@@ -477,7 +479,7 @@ class NoteRepositoryImpl(
             idMappingDao.deleteByLocalId(*notes.map { it.id }.toLongArray())
             noteDao.delete(*notes.map { it.toEntity() }.toTypedArray())
         }
-        if (nodus != null) nodus.mutateDestructive(expectedStorage=false,block=deletion)
+        if (nodus != null) nodus.mutateDestructive(expectedStorage=false,scope=org.qosp.notes.data.sync.nodus.integration.NodusMutationScope.Entities(noteIds=notes.map { it.id }.toSet()),block=deletion)
         else capture(expectedStorage=false,block=deletion)
     }
 

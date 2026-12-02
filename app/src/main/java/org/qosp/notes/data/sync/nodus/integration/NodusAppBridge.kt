@@ -18,6 +18,22 @@ import org.qosp.notes.data.sync.nodus.NodusConfiguration
 import org.qosp.notes.data.sync.nodus.engine.newNodusId
 import org.qosp.notes.data.sync.nodus.storage.*
 
+/** Explicit scope for local mutations; avoids full-DB reads for known single/multi-entity edits. */
+sealed class NodusMutationScope {
+    data object Full : NodusMutationScope()
+    data class Entities(
+        val noteIds: Set<Long> = emptySet(),
+        val tagIds: Set<Long> = emptySet(),
+        val notebookIds: Set<Long> = emptySet(),
+        val expandTagNotes: Boolean = false,
+        val expandNotebookNotes: Boolean = false,
+        val reminderId: Long? = null,
+    ) : NodusMutationScope()
+    data object CreatedNote : NodusMutationScope()
+    data object CreatedTag : NodusMutationScope()
+    data object CreatedNotebook : NodusMutationScope()
+}
+
 /** Explicit configuration-bound activation; selecting a provider alone never activates. */
 class NodusAppBridge internal constructor(private val db: AppDatabase, private val selected: suspend () -> Boolean = {true}, private val configuration: () -> NodusConfiguration?) {
     // Shared with the controller's existing credential/provider lifecycle operations, not a command queue.
@@ -65,7 +81,7 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
     internal suspend fun seedFreshConnection() = db.withTransaction {
         val state=requireNotNull(active())
         val connectionId=requireNotNull(state.activeConnectionId)
-        require(db.nodusDao.captures(connectionId).isEmpty() && db.nodusDao.mappings(connectionId).isEmpty())
+        require(!db.nodusDao.hasCaptures(connectionId) && !db.nodusDao.hasMappings(connectionId))
         val seeded=graph().notes.map{note->note.copy(taskList=note.taskList.map { it.copy(localKey=newNodusId()) },attachments=note.attachments.map { it.copy(localKey=newNodusId()) }).toEntity()}
         db.noteDao.updateNodusPreservingText(*seeded.toTypedArray())
         reserveLifetimes(LocalGraph(emptyList(),emptyList(),emptyList(),version=2),configuration(),all=true)
@@ -123,7 +139,7 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
     }
 
     private suspend fun <T> mutateTarget(target: NodusNoteTarget, shared: Boolean, config: NodusConfiguration?, block: suspend (Note) -> T): T =
-        mutate(shared=shared, expectedStorage=true) {
+        mutate(shared=shared, expectedStorage=true, scope=NodusMutationScope.Entities(noteIds=setOf(target.noteId))) {
             val current = checkNotNull(db.noteDao.getById(target.noteId).first()) { "editor_target_missing" }
             check(localTarget(current,config) == target) { "nodus_note_scope_changed" }
             db.noteDao.checkNodusTextStorage()
@@ -134,9 +150,9 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
         mutateTarget(target,shared,configuration(),block)
 
     /** Preflight may suspend; authority is re-read under the shared lifecycle guard, outside Room. */
-    internal suspend fun <T> mutateDestructive(expectedStorage: Boolean, shared: Boolean = true, block: suspend () -> T): T {
+    internal suspend fun <T> mutateDestructive(expectedStorage: Boolean, shared: Boolean = true, scope: NodusMutationScope = NodusMutationScope.Full, block: suspend () -> T): T {
         check(selected() == expectedStorage) { "nodus_storage_selection_changed" }
-        return lifecycle.withLock { mutate(shared=shared,expectedStorage=expectedStorage,block=block) }
+        return lifecycle.withLock { mutate(shared=shared,expectedStorage=expectedStorage,scope=scope,block=block) }
     }
 
     suspend fun <T> mutatePurgeTarget(target: NodusPurgeTarget, shared: Boolean = true, block: suspend (Note) -> T): T {
@@ -170,20 +186,25 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
     }
 
     private suspend fun normalizeKeys(before:LocalGraph, nodusStorage:Boolean = true) {
-        for(note in graph().notes) {
-            val previous=before.notes.firstOrNull { it.id==note.id }
-            val seen=mutableSetOf<String>()
-            val normalized=note.attachments.map { ref ->
-                val old=previous?.attachments?.firstOrNull { it.localKey==ref.localKey }
-                if(ref.localKey==null || old==null || old.path!=ref.path || !seen.add(ref.localKey)) ref.copy(localKey=newNodusId()) else ref
-            }
-            val tasks=normalizeTasks(previous,note)
-            if(normalized!=note.attachments || tasks!=note.taskList) {
-                val entity=note.copy(attachments=normalized,taskList=tasks).toEntity()
-                if(nodusStorage)db.noteDao.updateNodusPreservingText(entity) else db.noteDao.update(entity)
-            }
-        }
+        val beforeNotes = before.notes.associateBy { it.id }
+        normalizeNotes(beforeNotes, db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }, nodusStorage)
     }
+    private suspend fun normalizeNotes(beforeNotes: Map<Long, Note>, currentNotes: List<Note>, nodusStorage: Boolean = true): List<Note> =
+        currentNotes.map { note ->
+            val previous = beforeNotes[note.id]
+            val seen = mutableSetOf<String>()
+            val normalized = note.attachments.map { ref ->
+                val old = previous?.attachments?.firstOrNull { it.localKey == ref.localKey }
+                if (ref.localKey == null || old == null || old.path != ref.path || !seen.add(ref.localKey)) ref.copy(localKey = newNodusId()) else ref
+            }
+            val tasks = normalizeTasks(previous, note)
+            if (normalized != note.attachments || tasks != note.taskList) {
+                val updated = note.copy(attachments = normalized, taskList = tasks)
+                val entity = updated.toEntity()
+                if (nodusStorage) db.noteDao.updateNodusPreservingText(entity) else db.noteDao.update(entity)
+                updated
+            } else note
+        }
     private fun normalizeTasks(previous:Note?,note:Note):List<NoteTask> {
         val seen=mutableSetOf<String>()
         return note.taskList.map { task ->
@@ -203,41 +224,62 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
             db.nodusDao.checkpoint(connection.connectionId,connection.inactiveGraph,connection.checkpointDeviceId,connection.checkpointEpoch,localJson.encodeToString((old+removed).distinct()))
         }
     }
+    private suspend fun activeNoteRoots(connectionId: String?): Map<Long, NodusMapping> =
+        if (connectionId == null) emptyMap() else db.nodusDao.activeNoteRootMappings(connectionId).associateBy { requireNotNull(it.localRowId) }
+    private fun lifetimeFor(note: Note, root: NodusMapping?): LocalNoteLifetime {
+        val activeRoot = if (note.isLocalOnly) null else root
+        return LocalNoteLifetime(note.id, activeRoot?.mappingId, activeRoot?.wireId, activeRoot?.localKey, activeRoot?.localKey?.takeIf { it.startsWith("enrollment:") })
+    }
     private suspend fun graph(connectionId: String? = null): LocalGraph {
         val state = db.nodusDao.integration()
         val id = connectionId ?: state?.configuredConnectionId ?: state?.activeConnectionId
         val notes = db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }
-        val roots = if (id == null) emptyMap() else db.nodusDao.mappings(id)
-            .filter { it.resourceType == NodusResourceType.NOTE && it.parentId.isEmpty() && !it.localRowDetached && it.localRowId != null }
-            .associateBy { requireNotNull(it.localRowId) }
-        val lifetimes = notes.map { note ->
-            val root = if (note.isLocalOnly) null else roots[note.id]
-            LocalNoteLifetime(note.id,root?.mappingId,root?.wireId,root?.localKey,root?.localKey?.takeIf { it.startsWith("enrollment:") })
-        }
+        val roots = activeNoteRoots(id)
+        val lifetimes = notes.map { note -> lifetimeFor(note, roots[note.id]) }
         return LocalGraph(notes,db.tagDao.getAll().first().sortedBy { it.id },db.notebookDao.getAll().first().sortedBy { it.id },version=2,lifetimes=lifetimes)
     }
 
     /** Reserve identity only for an explicit birth/enrollment, never from absence alone. */
     private suspend fun reserveLifetimes(before: LocalGraph, config: NodusConfiguration?, all: Boolean = false) {
+        reserveLifetimesFor(before.notes.associateBy { it.id }, db.noteDao.getAll(defaultOf()).first(), config, all)
+    }
+
+    private suspend fun reserveLifetimesFor(
+        beforeNotes: Map<Long, Note>,
+        afterNotes: List<Note>,
+        config: NodusConfiguration?,
+        all: Boolean = false,
+        roots: MutableMap<Long, NodusMapping>? = null
+    ) {
         val state = db.nodusDao.integration() ?: return
         val id = state.configuredConnectionId ?: state.activeConnectionId ?: return
         val connection = db.nodusDao.connection(id) ?: return
         if (config == null || connection.realmId == null || connection.origin != config.origin.toString() ||
             connection.deviceId != config.deviceId || connection.credentialEpoch != config.credentialEpoch ||
             state.installationDeviceId != config.deviceId || state.credentialEpoch != config.credentialEpoch || state.origin != config.origin.toString()) return
-        for (note in db.noteDao.getAll(defaultOf()).first().filterNot { it.isLocalOnly }) {
-            val old = before.notes.firstOrNull { it.id == note.id }
+        for (note in afterNotes) {
+            if (note.isLocalOnly) continue
+            val old = beforeNotes[note.id]
             if ((all || old == null || old.isLocalOnly) && db.nodusDao.mappingByLocalRow(id,NodusResourceType.NOTE,note.id) == null) {
-                db.nodusDao.addMappings(id,listOf(NodusMapping(id,newNodusId(),NodusResourceType.NOTE,"",newNodusId(),"enrollment:${newNodusId()}",note.id)))
+                val reserved = NodusMapping(id,newNodusId(),NodusResourceType.NOTE,"",newNodusId(),"enrollment:${newNodusId()}",note.id)
+                db.nodusDao.addMappings(id,listOf(reserved))
+                roots?.put(note.id, reserved)
             }
         }
     }
+
+    private suspend fun scopedNotes(ids: Collection<Long>): List<Note> =
+        ids.distinct().sorted().mapNotNull { db.noteDao.getById(it).first() }
+    private suspend fun scopedRoots(connectionId: String, ids: Collection<Long>): MutableMap<Long, NodusMapping> =
+        ids.distinct().mapNotNull { id ->
+            db.nodusDao.mappingByLocalRow(connectionId, NodusResourceType.NOTE, id)?.takeUnless { it.localRowDetached }?.let { id to it }
+        }.toMap(mutableMapOf())
 
     /** Only local SQL and serialization. No file access, compilation or network in this block.
      * Optional readAfterMutation observes the existing normalized result inside this same transaction;
      * it must only read. No result is returned to the caller unless the transaction commits. */
     suspend fun <T> mutate(shared: Boolean = true, userReminderRemoval: Boolean = false, expectedStorage: Boolean? = null,
-        readAfterMutation: (suspend () -> Unit)? = null, block: suspend () -> T): T {
+        readAfterMutation: (suspend () -> Unit)? = null, scope: NodusMutationScope = NodusMutationScope.Full, block: suspend () -> T): T {
         // Resolve encrypted configuration before acquiring Room's write transaction.
         val nodusStorage = selected() // Explicit provider decision before acquiring SQL; paused Nodus is still selected.
         // A caller's writer choice is an assertion, never capture authorization.
@@ -253,47 +295,233 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
                     readAfterMutation?.invoke()
                     return@withTransaction result
                 }
-                val previous=graph()
-                val before=if(userReminderRemoval) db.reminderDao.getAll().first().map { it.id }.toSet() else emptySet()
-                val result=trackConfirmationMutations(block)
-                normalizeKeys(previous,nodusStorage)
-                if(nodusStorage) reserveLifetimes(previous,enrollmentConfiguration)
-                detachPrivateMappings(graph())
-                if(userReminderRemoval) recordInactiveRemovals(before-db.reminderDao.getAll().first().map { it.id }.toSet())
-                readAfterMutation?.invoke()
-                return@withTransaction result
-            }
-            val before = graph()
-            val result = trackConfirmationMutations(block)
-            val changed = graph()
-            for (note in changed.notes) {
-                val previous = before.notes.firstOrNull { it.id == note.id }
-                if (previous?.copy(isCompactPreview=note.isCompactPreview,screenAlwaysOn=note.screenAlwaysOn) == note) continue
-                val allowed = previous?.attachments?.mapNotNull { it.localKey }?.toSet() ?: emptySet()
-                val seen = mutableSetOf<String>()
-                val attachments = note.attachments.map { ref ->
-                    if (ref.localKey == null || ref.localKey !in allowed || previous?.attachments?.firstOrNull { it.localKey==ref.localKey }?.path != ref.path || !seen.add(ref.localKey)) ref.copy(localKey=newNodusId()) else ref
+                when (scope) {
+                    NodusMutationScope.Full -> {
+                        val previousNotes=db.noteDao.getAll(defaultOf()).first().associateBy { it.id }
+                        val before=if(userReminderRemoval) db.reminderDao.getAll().first().map { it.id }.toSet() else emptySet()
+                        val result=trackConfirmationMutations(block)
+                        val afterNotes=normalizeNotes(previousNotes, db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }, nodusStorage)
+                        if(nodusStorage) reserveLifetimesFor(previousNotes, afterNotes, enrollmentConfiguration)
+                        for(note in afterNotes) if(note.isLocalOnly) for(mapping in db.nodusDao.noteMappings(note.id))
+                            db.nodusDao.releaseLocalRow(mapping.connectionId,mapping.mappingId,note.id)
+                        if(userReminderRemoval) recordInactiveRemovals(before-db.reminderDao.getAll().first().map { it.id }.toSet())
+                        readAfterMutation?.invoke()
+                        return@withTransaction result
+                    }
+                    is NodusMutationScope.Entities -> {
+                        val targetNoteIds = scope.noteIds.toMutableSet()
+                        scope.reminderId?.let { remId -> db.reminderDao.getById(remId).first()?.noteId?.let { targetNoteIds += it } }
+                        if (scope.expandTagNotes && scope.tagIds.isNotEmpty()) targetNoteIds += db.nodusDao.noteIdsForTags(scope.tagIds.toList())
+                        if (scope.expandNotebookNotes && scope.notebookIds.isNotEmpty()) targetNoteIds += db.nodusDao.noteIdsForNotebooks(scope.notebookIds.toList())
+                        val previousNotes = if (targetNoteIds.isEmpty()) emptyMap() else scopedNotes(targetNoteIds).associateBy { it.id }
+                        val before = if (userReminderRemoval) previousNotes.values.flatMap { it.reminders }.map { it.id }.toSet() else emptySet()
+                        val result = trackConfirmationMutations(block)
+                        val afterNotes = if (targetNoteIds.isEmpty()) emptyList() else normalizeNotes(previousNotes, scopedNotes(targetNoteIds), nodusStorage)
+                        if (nodusStorage && afterNotes.isNotEmpty()) reserveLifetimesFor(previousNotes, afterNotes, enrollmentConfiguration)
+                        for (note in afterNotes) if (note.isLocalOnly) for (mapping in db.nodusDao.noteMappings(note.id))
+                            db.nodusDao.releaseLocalRow(mapping.connectionId, mapping.mappingId, note.id)
+                        if (userReminderRemoval) recordInactiveRemovals(before - afterNotes.flatMap { it.reminders }.map { it.id }.toSet())
+                        readAfterMutation?.invoke()
+                        return@withTransaction result
+                    }
+                    NodusMutationScope.CreatedNote -> {
+                        val result = trackConfirmationMutations(block)
+                        val createdId = (result as? Long)?.takeIf { it > 0 }
+                        val afterNotes = if (createdId == null) emptyList() else normalizeNotes(emptyMap(), scopedNotes(listOf(createdId)), nodusStorage)
+                        if (nodusStorage && afterNotes.isNotEmpty()) reserveLifetimesFor(emptyMap(), afterNotes, enrollmentConfiguration)
+                        for (note in afterNotes) if (note.isLocalOnly) for (mapping in db.nodusDao.noteMappings(note.id))
+                            db.nodusDao.releaseLocalRow(mapping.connectionId, mapping.mappingId, note.id)
+                        readAfterMutation?.invoke()
+                        return@withTransaction result
+                    }
+                    NodusMutationScope.CreatedTag, NodusMutationScope.CreatedNotebook -> {
+                        val result = trackConfirmationMutations(block)
+                        readAfterMutation?.invoke()
+                        return@withTransaction result
+                    }
                 }
-                val tasks=normalizeTasks(previous,note)
-                if (attachments != note.attachments || tasks!=note.taskList) db.noteDao.updateNodusPreservingText(note.copy(attachments=attachments,taskList=tasks).toEntity())
-            }
-            reserveLifetimes(before,enrollmentConfiguration)
-            val after = graph(requireNotNull(authorized.activeConnectionId))
-            detachPrivateMappings(after)
-            fun shared(graph: LocalGraph) = graph.copy(notes=graph.notes.map { it.copy(isCompactPreview=false,screenAlwaysOn=false) })
-            if (shared(before) == shared(after)) {
-                readAfterMutation?.invoke()
-                return@withTransaction result
             }
             val connectionId = requireNotNull(authorized.activeConnectionId)
+            val beforeNotes: List<Note>
+            val beforeNotesById: Map<Long, Note>
+            val beforeTagsById: MutableMap<Long, Tag>
+            val beforeNotebooksById: MutableMap<Long, Notebook>
+            val beforeRoots: Map<Long, NodusMapping>
+            val targetNoteIds: Set<Long>
+            val targetTagIds: Set<Long>
+            val targetNotebookIds: Set<Long>
+
+            when (scope) {
+                NodusMutationScope.Full -> {
+                    beforeNotes = db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }
+                    beforeNotesById = beforeNotes.associateBy { it.id }
+                    beforeTagsById = db.tagDao.getAll().first().associateByTo(mutableMapOf()) { it.id }
+                    beforeNotebooksById = db.notebookDao.getAll().first().associateByTo(mutableMapOf()) { it.id }
+                    beforeRoots = activeNoteRoots(connectionId)
+                    targetNoteIds = emptySet()
+                    targetTagIds = emptySet()
+                    targetNotebookIds = emptySet()
+                }
+                is NodusMutationScope.Entities -> {
+                    val resolvedNoteIds = scope.noteIds.toMutableSet()
+                    scope.reminderId?.let { remId -> db.reminderDao.getById(remId).first()?.noteId?.let { resolvedNoteIds += it } }
+                    if (scope.expandTagNotes && scope.tagIds.isNotEmpty()) resolvedNoteIds += db.nodusDao.noteIdsForTags(scope.tagIds.toList())
+                    if (scope.expandNotebookNotes && scope.notebookIds.isNotEmpty()) resolvedNoteIds += db.nodusDao.noteIdsForNotebooks(scope.notebookIds.toList())
+                    targetNoteIds = resolvedNoteIds
+                    targetTagIds = scope.tagIds
+                    targetNotebookIds = scope.notebookIds
+                    beforeNotes = if (targetNoteIds.isEmpty()) emptyList() else scopedNotes(targetNoteIds)
+                    beforeNotesById = beforeNotes.associateBy { it.id }
+                    beforeTagsById = targetTagIds.mapNotNull { db.tagDao.getById(it).first() }.associateByTo(mutableMapOf()) { it.id }
+                    beforeNotebooksById = targetNotebookIds.mapNotNull { db.notebookDao.getById(it).first() }.associateByTo(mutableMapOf()) { it.id }
+                    beforeRoots = if (beforeNotesById.isEmpty()) emptyMap() else scopedRoots(connectionId, beforeNotesById.keys)
+                }
+                NodusMutationScope.CreatedNote, NodusMutationScope.CreatedTag, NodusMutationScope.CreatedNotebook -> {
+                    beforeNotes = emptyList()
+                    beforeNotesById = emptyMap()
+                    beforeTagsById = mutableMapOf()
+                    beforeNotebooksById = mutableMapOf()
+                    beforeRoots = emptyMap()
+                    targetNoteIds = emptySet()
+                    targetTagIds = emptySet()
+                    targetNotebookIds = emptySet()
+                }
+            }
+            val beforeLifetimesById = beforeNotes.associate { note -> note.id to lifetimeFor(note, beforeRoots[note.id]) }
+
+            val result = trackConfirmationMutations(block)
+
+            val rawAfterNotes: List<Note>
+            val afterTagsById: MutableMap<Long, Tag>
+            val afterNotebooksById: MutableMap<Long, Notebook>
+            when (scope) {
+                NodusMutationScope.Full -> {
+                    rawAfterNotes = db.noteDao.getAll(defaultOf()).first().sortedBy { it.id }
+                    afterTagsById = db.tagDao.getAll().first().associateByTo(mutableMapOf()) { it.id }
+                    afterNotebooksById = db.notebookDao.getAll().first().associateByTo(mutableMapOf()) { it.id }
+                }
+                is NodusMutationScope.Entities -> {
+                    rawAfterNotes = if (targetNoteIds.isEmpty()) emptyList() else scopedNotes(targetNoteIds)
+                    afterTagsById = targetTagIds.mapNotNull { db.tagDao.getById(it).first() }.associateByTo(mutableMapOf()) { it.id }
+                    afterNotebooksById = targetNotebookIds.mapNotNull { db.notebookDao.getById(it).first() }.associateByTo(mutableMapOf()) { it.id }
+                }
+                NodusMutationScope.CreatedNote -> {
+                    val createdId = (result as? Long)?.takeIf { it > 0 }
+                    rawAfterNotes = if (createdId == null) emptyList() else scopedNotes(listOf(createdId))
+                    afterTagsById = mutableMapOf()
+                    afterNotebooksById = mutableMapOf()
+                }
+                NodusMutationScope.CreatedTag -> {
+                    val createdId = (result as? Long)?.takeIf { it > 0 }
+                    rawAfterNotes = emptyList()
+                    afterTagsById = listOfNotNull(createdId?.let { db.tagDao.getById(it).first() }).associateByTo(mutableMapOf()) { it.id }
+                    afterNotebooksById = mutableMapOf()
+                }
+                NodusMutationScope.CreatedNotebook -> {
+                    val createdId = (result as? Long)?.takeIf { it > 0 }
+                    rawAfterNotes = emptyList()
+                    afterTagsById = mutableMapOf()
+                    afterNotebooksById = listOfNotNull(createdId?.let { db.notebookDao.getById(it).first() }).associateByTo(mutableMapOf()) { it.id }
+                }
+            }
+
+            val afterNotes = rawAfterNotes.map { note ->
+                val previous = beforeNotesById[note.id]
+                if (previous?.copy(isCompactPreview=note.isCompactPreview,screenAlwaysOn=note.screenAlwaysOn) == note) note
+                else {
+                    val allowed = previous?.attachments?.mapNotNull { it.localKey }?.toSet() ?: emptySet()
+                    val seen = mutableSetOf<String>()
+                    val attachments = note.attachments.map { ref ->
+                        if (ref.localKey == null || ref.localKey !in allowed || previous?.attachments?.firstOrNull { it.localKey==ref.localKey }?.path != ref.path || !seen.add(ref.localKey)) ref.copy(localKey=newNodusId()) else ref
+                    }
+                    val tasks=normalizeTasks(previous,note)
+                    if (attachments != note.attachments || tasks!=note.taskList) {
+                        note.copy(attachments=attachments,taskList=tasks).also { db.noteDao.updateNodusPreservingText(it.toEntity()) }
+                    } else note
+                }
+            }
+            val afterNotesById = afterNotes.associateBy { it.id }
+
+            val afterRoots = when (scope) {
+                NodusMutationScope.Full -> activeNoteRoots(connectionId).toMutableMap()
+                else -> if (afterNotesById.isEmpty()) mutableMapOf() else scopedRoots(connectionId, afterNotesById.keys)
+            }
+            reserveLifetimesFor(beforeNotesById, afterNotes, enrollmentConfiguration, roots = afterRoots)
+            for (note in afterNotes) {
+                if (note.isLocalOnly && (beforeNotesById[note.id] != note || afterRoots.containsKey(note.id))) {
+                    for (mapping in db.nodusDao.noteMappings(note.id)) {
+                        db.nodusDao.releaseLocalRow(mapping.connectionId, mapping.mappingId, note.id)
+                    }
+                    afterRoots.remove(note.id)
+                }
+            }
+            val afterLifetimesById = afterNotes.associate { note -> note.id to lifetimeFor(note, afterRoots[note.id]) }
+
+            fun sameShared(a: Note, b: Note): Boolean =
+                a.copy(isCompactPreview = false, screenAlwaysOn = false) == b.copy(isCompactPreview = false, screenAlwaysOn = false)
+
+            val changedNoteIds = (beforeNotesById.keys + afterNotesById.keys).filter { id ->
+                val b = beforeNotesById[id]
+                val a = afterNotesById[id]
+                b == null || a == null || !sameShared(b, a) || beforeLifetimesById[id] != afterLifetimesById[id]
+            }.sorted()
+            val directlyChangedTagIds = (beforeTagsById.keys + afterTagsById.keys).filter { id -> beforeTagsById[id] != afterTagsById[id] }
+            val directlyChangedNotebookIds = (beforeNotebooksById.keys + afterNotebooksById.keys).filter { id -> beforeNotebooksById[id] != afterNotebooksById[id] }
+
+            if (changedNoteIds.isEmpty() && directlyChangedTagIds.isEmpty() && directlyChangedNotebookIds.isEmpty()) {
+                readAfterMutation?.invoke()
+                return@withTransaction result
+            }
+
+            if (scope != NodusMutationScope.Full) {
+                for (noteId in changedNoteIds) {
+                    val note = afterNotesById[noteId] ?: continue
+                    for (tag in note.tags) {
+                        if (tag.id !in targetTagIds) {
+                            beforeTagsById.putIfAbsent(tag.id, tag)
+                            afterTagsById.putIfAbsent(tag.id, tag)
+                        }
+                    }
+                    val nbId = note.notebookId
+                    if (nbId != null && nbId !in targetNotebookIds && !afterNotebooksById.containsKey(nbId)) {
+                        db.notebookDao.getById(nbId).first()?.let { nb ->
+                            beforeNotebooksById[nbId] = nb
+                            afterNotebooksById[nbId] = nb
+                        }
+                    }
+                }
+            }
+
+            val referencedTagIds = changedNoteIds.flatMap { id -> afterNotesById[id]?.tags.orEmpty().map { it.id } }
+            val referencedNotebookIds = changedNoteIds.mapNotNull { id -> afterNotesById[id]?.notebookId }
+            val includedTagIds = (directlyChangedTagIds + referencedTagIds).distinct().sorted()
+            val includedNotebookIds = (directlyChangedNotebookIds + referencedNotebookIds).distinct().sorted()
+
+            val deltaBeforeNotes = changedNoteIds.mapNotNull { beforeNotesById[it] }
+            val deltaBefore = LocalGraph(
+                notes = deltaBeforeNotes,
+                tags = includedTagIds.mapNotNull { beforeTagsById[it] },
+                notebooks = includedNotebookIds.mapNotNull { beforeNotebooksById[it] },
+                version = 2,
+                lifetimes = deltaBeforeNotes.map { requireNotNull(beforeLifetimesById[it.id]) }
+            )
+            val deltaAfterNotes = changedNoteIds.mapNotNull { afterNotesById[it] }
+            val deltaAfter = LocalGraph(
+                notes = deltaAfterNotes,
+                tags = includedTagIds.mapNotNull { afterTagsById[it] },
+                notebooks = includedNotebookIds.mapNotNull { afterNotebooksById[it] },
+                version = 2,
+                lifetimes = deltaAfterNotes.map { requireNotNull(afterLifetimesById[it.id]) }
+            )
+
             val generation = current.generation + 1
-            val removed = if (userReminderRemoval) before.notes.flatMap { it.reminders }.map { it.id }.toSet() - after.notes.flatMap { it.reminders }.map { it.id }.toSet() else emptySet()
+            val removed = if (userReminderRemoval) deltaBefore.notes.flatMap { it.reminders }.map { it.id }.toSet() - deltaAfter.notes.flatMap { it.reminders }.map { it.id }.toSet() else emptySet()
             recordInactiveRemovals(removed)
-            val latest = db.nodusDao.latestCapture(connectionId)
+            val latest = db.nodusDao.latestPendingCapture(connectionId)
             fun textOnly(a: LocalGraph, b: LocalGraph): Boolean = a.version==2 && b.version==2 && a.lifetimes==b.lifetimes && a.tags==b.tags && a.notebooks==b.notebooks && a.notes.size==b.notes.size && a.notes.zip(b.notes).all { (old,new) -> old.copy(title=new.title,content=new.content,modifiedDate=new.modifiedDate)==new }
-            val coalesce = latest?.takeIf { it.state == "PENDING" && it.deviceId == authorized.installationDeviceId && it.credentialEpoch == authorized.credentialEpoch && !userReminderRemoval && textOnly(before,after) && localJson.decodeFromString<LocalGraph>(it.afterBody)==before }
+            val coalesce = latest?.takeIf { it.state == "PENDING" && it.deviceId == authorized.installationDeviceId && it.credentialEpoch == authorized.credentialEpoch && !userReminderRemoval && textOnly(deltaBefore,deltaAfter) && localJson.decodeFromString<LocalGraph>(it.afterBody)==deltaBefore }
             val capture = NodusLocalCapture(connectionId=connectionId, deviceId=requireNotNull(authorized.installationDeviceId), credentialEpoch=requireNotNull(authorized.credentialEpoch), generation=generation,
-                beforeBody=coalesce?.beforeBody ?: localJson.encodeToString(before), afterBody=localJson.encodeToString(after),
+                beforeBody=coalesce?.beforeBody ?: localJson.encodeToString(deltaBefore), afterBody=localJson.encodeToString(deltaAfter),
                 removedReminders=localJson.encodeToString((coalesce?.let { localJson.decodeFromString<List<Long>>(it.removedReminders) } ?: emptyList()) + removed))
             if (coalesce == null) db.nodusDao.addCapture(capture) else db.nodusDao.updateCapture(capture.copy(id=coalesce.id))
             db.nodusDao.putIntegration(current.copy(generation=generation))
@@ -303,7 +531,7 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
     }
 
     suspend fun retainedAttachmentPaths(): Set<String> = buildSet {
-        for(capture in db.nodusDao.allCaptures()) {
+        for(capture in db.nodusDao.allUncompiledCaptures()) {
             for(body in listOf(capture.beforeBody,capture.afterBody)) addAll(localJson.decodeFromString<LocalGraph>(body).notes.flatMap { it.attachments }.map { it.path })
         }
         addAll(db.nodusDao.allAttachmentTransfers().mapNotNull { it.sourceUri })
@@ -314,7 +542,7 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
     suspend fun cleanupEligible(noteId: Long): Boolean {
         if (db.nodusDao.hasRetainedMapping(noteId) || db.nodusDao.integration()?.activeConnectionId != null) return false
         if(db.nodusDao.connections().any { it.inactiveGraph?.let { body -> localJson.decodeFromString<LocalGraph>(body).notes.any { note -> note.id==noteId } }==true }) return false
-        return db.nodusDao.allCaptures().none { capture ->
+        return db.nodusDao.allUncompiledCaptures().none { capture ->
             listOf(capture.beforeBody,capture.afterBody).any { body -> localJson.decodeFromString<LocalGraph>(body).notes.any { it.id==noteId } }
         }
     }
