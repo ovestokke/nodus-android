@@ -46,4 +46,39 @@ class NodusOutcomesTest {
         assertEquals(OutcomeKind.UNAVAILABLE, NodusOutcome.classify(503, """{"error":"unavailable"}""").kind)
         for (status in listOf(400,404,405,413,415,416)) assertEquals(OutcomeKind.REJECTED, NodusOutcome.classify(status, """{"error":"rejected"}""").kind)
     }
+
+    @Test fun recoveryRequiredGatewayOutagesAndHistoricalOperationClassifyExplicitly() {
+        val recovery = NodusOutcome.classify(503, """{"error":"server in recovery","code":"recovery_required"}""")
+        assertEquals(OutcomeKind.UNAVAILABLE, recovery.kind)
+        assertTrue(recovery.recoveryRequired)
+
+        // Authoritative 503 JSON with unknown code or unexpected fields stays fail-closed.
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(503, """{"error":"unknown","code":"other_code"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(503, """{"error":"bad","code":"recovery_required","conflictId":"c"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(503, """{"error":"bad","code":"recovery_required","revision":"1"}""").kind)
+
+        // Reverse-proxy 502/503/504 HTML, plain text, or empty bodies classify as retryable UNAVAILABLE.
+        for (status in listOf(502, 503, 504)) {
+            for (body in listOf("<html><body>502 Bad Gateway</body></html>", "Service Unavailable", "")) {
+                val classified = NodusOutcome.classify(status, body)
+                assertEquals(OutcomeKind.UNAVAILABLE, classified.kind)
+                assertFalse(classified.recoveryRequired)
+            }
+        }
+        assertEquals(OutcomeKind.UNAVAILABLE, NodusOutcome.classify(502, """{"error":"bad gateway"}""").kind)
+        assertEquals(OutcomeKind.UNAVAILABLE, NodusOutcome.classify(504, """{"error":"gateway timeout"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(502, """{"error":"bad","code":"unexpected"}""").kind)
+
+        // 410 historical_operation is classified explicitly; malformed 410 stays fail-closed.
+        assertEquals(OutcomeKind.HISTORICAL_OPERATION, NodusOutcome.classify(410, """{"error":"historical","code":"historical_operation"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(410, """{"error":"gone"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(410, """{"error":"gone","code":"other"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(410, """{"error":"gone","code":"historical_operation","conflictId":"c"}""").kind)
+        assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(410, "<html>410 Gone</html>").kind)
+
+        // Non-gateway non-JSON responses remain fail-closed.
+        for (status in listOf(200, 401, 403, 409, 429, 500)) {
+            assertEquals(OutcomeKind.UNKNOWN, NodusOutcome.classify(status, "<html>error</html>").kind)
+        }
+    }
 }

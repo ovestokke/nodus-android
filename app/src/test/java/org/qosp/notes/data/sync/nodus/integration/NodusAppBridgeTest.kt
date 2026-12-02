@@ -583,13 +583,28 @@ class NodusAppBridgeTest {
             override suspend fun download(configuration:NodusConfiguration,blobId:String):NodusDownload=error("not needed")
         }
         notes.insertNote(Note(title="file",attachments=listOf(Attachment(path="content://owned",description="frozen"),Attachment(path="content://owned",description="second"))))
-        fun service()=NodusSyncService(db,bridge,{config},bytes,json,binary,{uri -> assertFalse(db.inTransaction());opens++;if(uri.endsWith("missing"))throw IOException("inaccessible");ByteArrayInputStream(payload)})
+        var now=1_000L
+        fun service()=NodusSyncService(db,bridge,{config},bytes,json,binary,{uri ->
+            assertFalse(db.inTransaction())
+            opens++
+            if(uri.endsWith("missing")) throw FileNotFoundException()
+            if(opens==1) throw IOException("interrupted")
+            ByteArrayInputStream(payload)
+        },now={now})
+        val interrupted=service().run()
+        assertEquals(androidx.work.ListenableWorker.Result.retry(),interrupted.workerResult())
+        assertEquals(61_000L,interrupted.retryAtMillis)
+        assertTrue(sent.isEmpty())
+        reopen()
+        assertEquals(interrupted.retryAtMillis,service().run().retryAtMillis)
+        assertEquals(1,opens)
+        now=requireNotNull(interrupted.retryAtMillis)
         repeat(3) { service().run();reopen() }
         val refs=dao.attachmentTransfers("c")
         assertEquals(2,refs.size);assertTrue(refs.all { it.state==NodusReadiness.AVAILABLE })
         val ref=refs.first()
         val blob=dao.blob("c",ref.blobId)!!
-        assertEquals(2,opens);assertEquals(2,uploads)
+        assertEquals(3,opens);assertEquals(2,uploads)
         assertEquals(3,listOf(blob.reservationOperationId,blob.uploadOperationId,ref.operationId).filterNotNull().distinct().size)
         assertEquals(0,sent.count{it.path.endsWith("/attachments")})
         val create=sent.single{it.path.startsWith("/api/v2/notes/")}

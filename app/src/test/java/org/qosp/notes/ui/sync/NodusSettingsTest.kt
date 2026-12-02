@@ -55,6 +55,17 @@ class NodusSettingsTest {
         assertFalse(saved.toString().contains("23456-789AB"))
     }
 
+    @Test fun pairingProxyOutageIOExceptionDoesNotReportInvalidInput():Unit=runBlocking {
+        val controller=mockk<NodusController>()
+        coEvery {controller.status()} returns NodusStatus(pairingPending=true)
+        coEvery {controller.pair(any(),any(),true)} throws java.io.IOException("Pairing server unavailable (502)")
+        val model=NodusSettingsViewModel(controller)
+        model.pair("https://notes.example","23456-789AB")
+        val failed=withTimeout(5000){model.state.first{!it.busy && it.message!=null}}
+        assertEquals(R.string.nodus_pairing_failed_pending,failed.message)
+        assertNotEquals(R.string.nodus_pairing_input_invalid,failed.message)
+    }
+
     @Test fun initialStatusLoadDoesNotDisablePairingAndPairingReportsProgress():Unit=runBlocking {
         val controller=mockk<NodusController>()
         val statusGate=CompletableDeferred<Unit>()

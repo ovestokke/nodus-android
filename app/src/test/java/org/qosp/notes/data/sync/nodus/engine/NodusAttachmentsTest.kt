@@ -209,16 +209,27 @@ class NodusAttachmentsTest {
         assertOriginal()
     }
 
-    @Test fun inaccessibleMalformedAndInterruptedSourcesRetainVisibleOriginalAndDurableBlock(): Unit=runBlocking {
+    @Test fun inaccessibleAndMalformedSourcesBlockButInterruptedCaptureCanRetry(): Unit=runBlocking {
         val ref=engine().capture("root","inaccessible",original,"application/octet-stream"){throw FileNotFoundException()}
         assertEquals(NodusReadiness.ERROR,ref.state); assertOriginal()
         val malformed=capture("malformed",original.copy(fileName="x".repeat(1025)))
         assertEquals("invalid_attachment_metadata",malformed.errorCode)
         assertTrue(dao.hasBlockedAttachment("c","n"))
         val interrupted=engine().capture("root","interrupted",original,"application/octet-stream") { object:InputStream(){override fun read():Int=throw IOException()} }
-        assertEquals(NodusReadiness.ERROR,interrupted.state)
+        assertEquals(NodusReadiness.LOCAL,interrupted.state)
+        assertEquals("capture_interrupted",interrupted.errorCode)
+        val retry=engine().advance("n",interrupted.attachmentId)
+        assertEquals("capture_interrupted",retry.blocked)
+        assertEquals(clock+60_000,retry.retryAtMillis)
         assertFalse(directory.listFiles()!!.any { it.extension=="part" })
         assertTrue(sent.isEmpty()); assertOriginal()
+        clock=requireNotNull(retry.retryAtMillis)
+        val recovered=capture("interrupted")
+        assertEquals(interrupted.attachmentId,recovered.attachmentId)
+        assertNull(recovered.errorCode)
+        val stored=requireNotNull(dao.blob("c",recovered.blobId))
+        assertNotNull(stored.reservationOperationId)
+        assertArrayEquals(payload,store.file(store.idFromUri(requireNotNull(stored.sourceUri))).readBytes())
     }
 
     @Test fun immutableQuotaAndMalformedServerResponsesNeverCreateReferences(): Unit=runBlocking {
@@ -324,10 +335,13 @@ class NodusAttachmentsTest {
     }
     @Test fun interruptedDownloadCanRestartWithoutPublishingPartialBytes(): Unit=runBlocking {
         remoteDownload(); interruptDownload=true
-        assertFalse(engine().download("remote").ready)
+        val interrupted=engine().download("remote")
+        assertFalse(interrupted.ready)
         assertNull(dao.blob("c","remote")!!.sourceUri)
         assertTrue(directory.listFiles()!!.isEmpty())
         reopen(); interruptDownload=false
+        assertEquals(interrupted,engine().download("remote"))
+        clock=requireNotNull(interrupted.retryAtMillis)
         assertTrue(engine().download("remote").ready)
         assertEquals(NodusReadiness.AVAILABLE,dao.blob("c","remote")!!.state)
     }
@@ -522,6 +536,91 @@ class NodusAttachmentsTest {
         NodusCoordinator(db,"c",{config},json).drain()
         assertTrue(sent.isEmpty() && uploads.isEmpty())
         assertOriginal()
+    }
+
+    @Test fun cancelledCaptureRemainsRetryableAndDoesNotBrickUpload(): Unit=runBlocking {
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking {
+                engine().capture("root","cancelled",original,"application/octet-stream") {
+                    throw kotlinx.coroutines.CancellationException("workmanager cancelled")
+                }
+            }
+        }
+        val map=dao.mappingByLocalKey("c",NodusResourceType.ATTACHMENT,"cancelled","n")!!
+        val ref=dao.attachment("c","n",map.wireId)!!
+        val blob=dao.blob("c",ref.blobId)!!
+        assertNotEquals(NodusReadiness.ERROR,ref.state)
+        assertNotEquals(NodusReadiness.ERROR,blob.state)
+        assertEquals("capture_interrupted",ref.errorCode)
+        assertEquals("capture_interrupted",blob.errorCode)
+        assertNull(blob.size)
+
+        // Calling advance before capture retry does not turn it into permanent ERROR.
+        assertEquals("capture_interrupted",engine().advance("n",ref.attachmentId).blocked)
+        assertNotEquals(NodusReadiness.ERROR,dao.blob("c",ref.blobId)!!.state)
+
+        // Retrying capture succeeds and advance completes upload + reference creation.
+        val recovered=engine().capture("root","cancelled",original,"application/octet-stream"){ByteArrayInputStream(payload)}
+        assertNull(recovered.errorCode)
+        assertNull(dao.blob("c",recovered.blobId)!!.errorCode)
+        assertTrue(engine().advance("n",recovered.attachmentId).ready)
+        assertEquals(NodusReadiness.AVAILABLE,dao.attachment("c","n",recovered.attachmentId)!!.state)
+    }
+
+    @Test fun downloadIOExceptionAndCancellationStayTransientInsteadOfValidationError(): Unit=runBlocking {
+        remoteDownload("transient-io")
+        interruptDownload=true
+        val ioResult=engine().download("transient-io")
+        assertFalse(ioResult.ready)
+        assertEquals("transport_read_interrupted",ioResult.blocked)
+        val deadline=clock+60_000
+        assertEquals(deadline,ioResult.retryAtMillis)
+        val blobAfterIo=dao.blob("c","transient-io")!!
+        assertNotEquals(NodusReadiness.ERROR,blobAfterIo.state)
+        assertEquals("read_retry_at:$deadline:transport_read_interrupted",blobAfterIo.errorCode)
+
+        interruptDownload=false
+        assertEquals(ioResult,engine().download("transient-io"))
+        clock=deadline
+        assertTrue(engine().download("transient-io").ready)
+        assertEquals(NodusReadiness.AVAILABLE,dao.blob("c","transient-io")!!.state)
+        assertNull(dao.blob("c","transient-io")!!.errorCode)
+
+        // Metadata read IOException before blob row exists also stays transient.
+        onRead={ throw IOException("offline") }
+        val offlineResult=engine().download("offline-read")
+        assertFalse(offlineResult.ready)
+        assertEquals("transport_read_interrupted",offlineResult.blocked)
+        assertEquals(clock+60_000,offlineResult.retryAtMillis)
+        assertNotEquals(NodusReadiness.ERROR,dao.blob("c","offline-read")!!.state)
+        onRead={}
+
+        // CancellationException during download stays transient and retryable.
+        remoteDownload("cancel-dl")
+        dao.storeReadiness(NodusBlobTransfer("c","cancel-dl",null,null,null,NodusReadiness.LOCAL,null),emptyList())
+        onRead={ if(readNumber==2) throw kotlinx.coroutines.CancellationException("cancelled") }
+        readNumber=0
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking { engine().download("cancel-dl") }
+        }
+        assertNotEquals(NodusReadiness.ERROR,dao.blob("c","cancel-dl")!!.state)
+        assertEquals("download_interrupted",dao.blob("c","cancel-dl")!!.errorCode)
+        onRead={}
+        assertTrue(engine().download("cancel-dl").ready)
+        assertEquals(NodusReadiness.AVAILABLE,dao.blob("c","cancel-dl")!!.state)
+        assertNull(dao.blob("c","cancel-dl")!!.errorCode)
+
+        // Proxy 502 on binary download defers with retry_after instead of download_validation_failed.
+        remoteDownload("proxy-502")
+        downloadStatus=502
+        val gateway=engine().download("proxy-502")
+        assertFalse(gateway.ready)
+        assertEquals("retry_after",gateway.blocked)
+        assertNotNull(gateway.retryAtMillis)
+        assertNotEquals(NodusReadiness.ERROR,dao.blob("c","proxy-502")!!.state)
+        downloadStatus=200
+        clock+=60_001
+        assertTrue(engine().download("proxy-502").ready)
     }
 
 }
