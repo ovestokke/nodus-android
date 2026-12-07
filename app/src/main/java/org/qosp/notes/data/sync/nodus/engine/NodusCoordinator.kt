@@ -213,7 +213,10 @@ internal class NodusCoordinator(
             blocks += "configuration_mismatch"
             return@withLock progress()
         }
-        capabilities(initial)?.let { return@withLock it }
+        capabilities(initial)?.let { failure ->
+            blocks += failure.blocked
+            return@withLock progress(retryAt = failure.retryAtMillis)
+        }
         while (attempts < maxOperations && examined < maxExaminedRows) {
             if (!intentEnd) {
                 val row = dao.nextUnpreparedIntent(connectionId, intentRow)
@@ -394,8 +397,11 @@ internal class NodusCoordinator(
     private fun readFailure(result: NodusHttpResult, completed: Int): NodusSyncProgress {
         val outcome = runCatching { NodusOutcome.classify(result.status, wireString(result.body)) }
             .getOrElse { NodusOutcome(if (result.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else OutcomeKind.UNKNOWN) }
-        val reason = if (outcome.recoveryRequired) "recovery_required" else outcome.kind.name.lowercase()
-        return NodusSyncProgress(completed, true, listOf(reason), retryAtMillis = if (outcome.kind in setOf(OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE)) retryDeadline(result.retryAfter) else null)
+        // A failed GET can be repeated even when a gateway supplies an unfamiliar error code.
+        // Do not extend that inference to the write outcome classifier.
+        val kind = if (result.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else outcome.kind
+        val reason = if (outcome.recoveryRequired) "recovery_required" else kind.name.lowercase()
+        return NodusSyncProgress(completed, true, listOf(reason), retryAtMillis = if (kind in setOf(OutcomeKind.RATE_LIMITED, OutcomeKind.UNAVAILABLE)) retryDeadline(result.retryAfter) else null)
     }
     private fun retryDeadline(value: String?): Long {
         val digits = value?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }

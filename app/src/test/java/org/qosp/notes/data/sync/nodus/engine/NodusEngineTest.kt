@@ -26,6 +26,7 @@ internal class FakeNodusTransport : NodusEngineTransport {
     val gets = mutableListOf<Get>()
     val sent = mutableListOf<NodusOutbox>()
     var capabilitiesBody=NodusFixtures.capabilities
+    var capabilitiesFailure: NodusHttpResult? = null
     val pages = ArrayDeque<V2Changes>()
     val conflictPages = ArrayDeque<V2Conflicts>()
     val targets = mutableMapOf<String,NodusHttpResult>()
@@ -36,7 +37,7 @@ internal class FakeNodusTransport : NodusEngineTransport {
     override suspend fun get(configuration: NodusConfiguration, path: String, query: Map<String, String>): NodusHttpResult {
         gets += Get(path, query.toMap())
         return when (path) {
-            "/api/v2/capabilities" -> NodusHttpResult(200, capabilitiesBody.toByteArray())
+            "/api/v2/capabilities" -> capabilitiesFailure ?: NodusHttpResult(200, capabilitiesBody.toByteArray())
             "/api/v2/changes" -> NodusHttpResult(200, NodusJson.encode(V2Changes.serializer(), pages.removeFirst()).toByteArray())
             "/api/v2/conflicts" -> NodusHttpResult(200, NodusJson.encode(V2Conflicts.serializer(), conflictPages.removeFirst()).toByteArray())
             else -> targets[path] ?: error("Unexpected read")
@@ -917,6 +918,33 @@ class NodusEngineTest {
         assertEquals(NodusOutboxState.RETIRED,dao.outbox("c",opId)!!.state)
         assertEquals(3,fake.sent.size)
         assertTrue(fake.sent.all { it.operationId==opId && it.requestId==fake.sent[0].requestId && it.body!!.contentEquals(prepared) })
+    }
+
+    @Test fun structuredGatewayReadDefersAtOriginalCursorWithoutAuthorizingUnknownWrites(): Unit = runBlocking {
+        bootstrap()
+        val opId=engine().planning.enqueue(root().mappingId,local().copy(title="offline")) {
+            V2EditNote(it.deviceId,it.requestId,it.revision,title=WireField.Present("offline"))
+        }
+        val body="""{"error":"upstream unavailable","code":"unfamiliar"}""".toByteArray()
+        val cursor=NodusQueueContinuation(intentRowId=3)
+        for (status in listOf(502,503,504)) {
+            fake.capabilitiesFailure=NodusHttpResult(status,body,"5")
+            val stalled=engine().drain(continuation=cursor)
+            assertEquals(listOf("unavailable"),stalled.blocked)
+            assertEquals(clock+5000,stalled.retryAtMillis)
+            assertEquals(cursor.copy(retryAtMillis=clock+5000),stalled.queueContinuation)
+            val reads=fake.gets.size
+            engine().drain(continuation=requireNotNull(stalled.queueContinuation))
+            assertEquals(reads,fake.gets.size)
+            assertTrue(fake.sent.isEmpty())
+        }
+        fake.capabilitiesFailure=null
+        clock+=5000
+        fake.sendHandler={ NodusHttpResult(503,body,"5") }
+        assertNull(engine().drain().retryAtMillis)
+        assertEquals("manual:unknown",dao.latestEvidence("c",opId)!!.errorCode)
+        engine().drain()
+        assertEquals(1,fake.sent.size)
     }
 
     @Test fun historicalOperation410IsRecordedExplicitlyAndNeverResent(): Unit = runBlocking {

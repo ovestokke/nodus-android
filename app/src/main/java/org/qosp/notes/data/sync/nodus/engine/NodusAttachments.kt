@@ -187,10 +187,8 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         catch (retry: RetryableRead) {
             deferRead(ref.blobId, retry.deadline, retry.reason)
         }
-        catch (_: java.io.IOException) {
-            val current = requireNotNull(dao.blob(connectionId, ref.blobId))
-            dao.storeReadiness(current.copy(errorCode = "transport_read_interrupted"), emptyList())
-            NodusAttachmentProgress(false, "transport_read_interrupted")
+        catch (_: IOException) {
+            deferRead(ref.blobId, retryDeadline(null), "transport_read_interrupted")
         }
         catch (_: Exception) { block(ref, "source_or_transfer_validation_failed"); NodusAttachmentProgress(false, "source_or_transfer_validation_failed") }
     }
@@ -312,7 +310,11 @@ internal class NodusAttachments(private val db: AppDatabase, private val connect
         val response = try { if (source == null) json.send(config, operation) else binary.upload(config, operation, source) }
         catch (cancel: CancellationException) { withContext(NonCancellable) { unknown(operation, null, "retry_at:${now()+1000}") }; throw cancel }
         catch (_: IllegalArgumentException) { unknown(operation, null, "manual:invalid_transport"); return NodusAttachmentProgress(false, "invalid_transport") }
-        catch (_: Exception) { unknown(operation, null, "retry_at:${now()+1000}"); return NodusAttachmentProgress(false, "unknown_outcome", now()+1000) }
+        catch (_: Exception) {
+            val deadline = now() + 1000
+            unknown(operation, null, "retry_at:$deadline")
+            return NodusAttachmentProgress(false, "unknown_outcome", deadline)
+        }
         val outcome = runCatching { NodusOutcome.classify(response.status, wireString(response.body)) }
             .getOrElse { NodusOutcome(if (response.status in setOf(502, 503, 504)) OutcomeKind.UNAVAILABLE else OutcomeKind.UNKNOWN) }
         if (outcome.kind == OutcomeKind.SUCCESS) {

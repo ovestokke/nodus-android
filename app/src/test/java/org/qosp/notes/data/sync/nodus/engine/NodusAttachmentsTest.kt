@@ -318,14 +318,22 @@ class NodusAttachmentsTest {
         dao.recordOutcome(NodusEvidence("c",newNodusId(),reservation.operationId,"epoch",NodusEvidenceKind.RECEIPT,200,response.body,null,null))
         dao.retire("c",reservation.operationId); reopen()
         loseReadyMetadata=true
-        assertEquals("transport_read_interrupted",engine().advance("n",ref.attachmentId).blocked)
+        val interrupted=engine().advance("n",ref.attachmentId)
+        assertEquals("transport_read_interrupted",interrupted.blocked)
+        assertEquals(clock+60_000,interrupted.retryAtMillis)
         assertEquals(1,uploads.size)
         val upload=uploads.single().first
         assertEquals(NodusEvidenceKind.RECEIPT,dao.latestEvidence("c",upload.operationId)!!.kind)
         reopen(); loseReadyMetadata=false; loseReference=true
-        assertEquals("unknown_outcome",engine().advance("n",ref.attachmentId).blocked)
+        val reads=readNumber
+        assertEquals(interrupted,engine().advance("n",ref.attachmentId))
+        assertEquals(reads,readNumber)
+        clock=requireNotNull(interrupted.retryAtMillis)
+        val uncertain=engine().advance("n",ref.attachmentId)
+        assertEquals("unknown_outcome",uncertain.blocked)
         val originalRef=sent.last()
-        reopen(); clock=3000; loseReference=false
+        assertEquals("retry_at:${uncertain.retryAtMillis}",dao.latestEvidence("c",originalRef.operationId)!!.errorCode)
+        reopen(); clock=requireNotNull(uncertain.retryAtMillis); loseReference=false
         assertTrue(engine().advance("n",ref.attachmentId).ready)
         assertEquals(1,uploads.size)
         assertEquals(originalRef.operationId,sent.last().operationId)
