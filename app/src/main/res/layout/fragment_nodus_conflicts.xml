@@ -1,45 +1,133 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:app="http://schemas.android.com/apk/res-auto"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="?attr/colorBackground"
         android:orientation="vertical"
         android:fitsSystemWindows="true">
 
     <include android:id="@+id/layout_app_bar" layout="@layout/layout_appbar"/>
 
-    <androidx.core.widget.NestedScrollView
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/conflicts_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:indeterminate="true"
+            android:visibility="invisible"
+            app:indicatorColor="?attr/colorPrimary"
+            app:trackColor="@android:color/transparent"
+            app:trackThickness="3dp"/>
+
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipe_refresh"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
-        <LinearLayout
+
+        <androidx.core.widget.NestedScrollView
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-            <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/nodus_conflicts_help"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"/>
-            <com.google.android.material.button.MaterialButton
-                    android:id="@+id/refresh_conflicts"
-                    style="@style/Widget.MaterialComponents.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/nodus_conflicts_refresh"/>
-            <TextView
-                    android:id="@+id/conflict_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginVertical="16dp"
-                    android:accessibilityLiveRegion="polite"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Body2"/>
+                android:layout_height="match_parent"
+                android:fillViewport="true">
+
             <LinearLayout
-                    android:id="@+id/conflict_list"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"/>
-        </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
+                    android:orientation="vertical"
+                    android:paddingHorizontal="16dp"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="24dp">
+
+                <TextView
+                        android:id="@+id/conflict_status"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:accessibilityLiveRegion="polite"
+                        android:fontFamily="@font/inter_font_family"
+                        android:textColor="?android:attr/textColorSecondary"
+                        android:textSize="13sp"/>
+
+                <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginBottom="12dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                            android:id="@+id/refresh_conflicts"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="@font/inter_semibold"
+                            android:letterSpacing="0"
+                            android:minHeight="40dp"
+                            android:text="@string/nodus_conflicts_refresh"
+                            android:textAllCaps="false"
+                            android:textSize="13sp"
+                            app:cornerRadius="20dp"
+                            app:icon="@drawable/ic_sync"
+                            app:iconSize="16dp"
+                            app:strokeColor="?attr/colorOutline"/>
+
+                    <com.google.android.material.button.MaterialButton
+                            android:id="@+id/keep_all_server"
+                            style="@style/Widget.MaterialComponents.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:fontFamily="@font/inter_semibold"
+                            android:letterSpacing="0"
+                            android:minHeight="40dp"
+                            android:text="@string/nodus_conflicts_keep_all_server"
+                            android:textAllCaps="false"
+                            android:textSize="13sp"
+                            android:visibility="gone"/>
+                </LinearLayout>
+
+                <LinearLayout
+                        android:id="@+id/conflict_empty_state"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingVertical="48dp"
+                        android:visibility="gone">
+
+                    <ImageView
+                            android:layout_width="44dp"
+                            android:layout_height="44dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_box_checked_outline"
+                            app:tint="?attr/colorPrimary"/>
+
+                    <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:fontFamily="@font/inter_semibold"
+                            android:text="@string/nodus_conflicts_all_clear_title"
+                            android:textColor="?android:attr/textColorPrimary"
+                            android:textSize="18sp"/>
+
+                    <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:fontFamily="@font/inter_font_family"
+                            android:text="@string/nodus_no_conflicts"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:textSize="14sp"/>
+                </LinearLayout>
+
+                <LinearLayout
+                        android:id="@+id/conflict_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:animateLayoutChanges="true"
+                        android:orientation="vertical"/>
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 </LinearLayout>

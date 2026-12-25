@@ -39,6 +39,25 @@ class NodusSettingsTest {
         assertNotNull(binding.activate);assertNotNull(binding.conflicts);assertNotNull(binding.status)
     }
 
+    @Test fun conflictScreenAndCardInflateCleanlyUnderNodusThemes() {
+        val context=ContextThemeWrapper(RuntimeEnvironment.getApplication(),R.style.AppTheme).apply {
+            theme.applyStyle(R.style.NodusAppearance,true)
+            theme.applyStyle(R.style.NodusAccent,true)
+            theme.applyStyle(R.style.NodusAppearanceCatppuccin,true)
+        }
+        val screen=org.qosp.notes.databinding.FragmentNodusConflictsBinding.inflate(LayoutInflater.from(context))
+        val card=org.qosp.notes.databinding.ItemNodusConflictBinding.inflate(LayoutInflater.from(context),screen.conflictList,false)
+        assertNotNull(screen.swipeRefresh)
+        assertNotNull(screen.conflictsProgress)
+        assertNotNull(screen.conflictEmptyState)
+        assertNotNull(screen.keepAllServer)
+        assertNotNull(card.actionUseClient)
+        assertNotNull(card.actionKeepServer)
+        assertNotNull(card.conflictDiffView)
+        assertNotNull(card.conflictLegendServer)
+        assertNotNull(card.conflictLegendClient)
+    }
+
     @Test fun viewModelNeverIncludesPairingCodeOrExceptionTextInObservableState():Unit=runBlocking {
         val controller=mockk<NodusController>()
         coEvery {controller.status()} returns NodusStatus()
@@ -108,6 +127,27 @@ class NodusSettingsTest {
         coVerify(exactly=1){controller.resolve("conflict",false,true)}
         coVerify(exactly=0){controller.syncIfSelected()}
         coVerify(exactly=1){controller.refreshConflicts()}
+    }
+
+    @Test fun resolveAllKeepServerAndConflictErrorsMapToClearMessages():Unit=runBlocking {
+        val controller=mockk<NodusController>()
+        val rows=listOf(
+            NodusConflictView("c1","pending","Note 1","Choose"),
+            NodusConflictView("c2","pending","Note 2","Choose"),
+        )
+        every {controller.observeReview()} returns kotlinx.coroutines.flow.flowOf(NodusStatus(active=true,conflicted=2) to rows)
+        coEvery {controller.refreshConflicts()} returns rows
+        coEvery {controller.resolveAllKeepServer(true)} just Runs
+        coEvery {controller.resolve("c1",true,true)} throws IllegalArgumentException("resolution_already_pending")
+        val model=NodusSettingsViewModel(controller)
+        model.conflicts()
+        withTimeout(5000){model.state.first{!it.refreshing && it.conflicts.size==2}}
+        model.resolve("c1",true)
+        val pendingError=withTimeout(5000){model.state.first{it.recording.isEmpty() && it.message!=null}}
+        assertEquals(R.string.nodus_conflict_resolution_pending,pendingError.message)
+        model.resolveAllKeepServer()
+        withTimeout(5000){model.state.first{it.recording.isEmpty() && it.message==null}}
+        coVerify(exactly=1){controller.resolveAllKeepServer(true)}
     }
 
     @Test fun retainedChoicesAreAvailableBeforeNetworkRefreshCompletes():Unit=runBlocking {

@@ -44,6 +44,10 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     private fun actionMessage(error:Exception)=when(error.message) {
         "conflict_target_deleted" -> R.string.nodus_conflict_deleted
         "trash_date_differs" -> R.string.nodus_conflict_trash_date
+        "conflict_note_trashed" -> R.string.nodus_conflict_note_trashed
+        "conflict_invalid_state" -> R.string.nodus_conflict_invalid_state
+        "conflict_target_already_exists" -> R.string.nodus_conflict_already_exists
+        "resolution_already_pending" -> R.string.nodus_conflict_resolution_pending
         else -> when(error) {
             is UnknownHostException,is SocketTimeoutException,is SSLException,is ConnectException,is IOException -> R.string.nodus_network_failed
             is IllegalArgumentException -> R.string.nodus_action_invalid
@@ -111,8 +115,25 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
         viewModelScope.launch(Dispatchers.IO) {
             try { controller.resolve(id,apply,true) }
             catch(cancel:CancellationException) { throw cancel }
-            catch(error:Exception) { mutable.update { it.copy(message=actionMessage(error)) } }
+            catch(error:Exception) {
+                android.util.Log.w("NodusConflicts", "resolve_failed apply=$apply type=${error.javaClass.simpleName} code=${error.message}")
+                mutable.update { it.copy(message=actionMessage(error)) }
+            }
             finally { mutable.update { it.copy(recording=it.recording-id) } }
+        }
+    }
+    fun resolveAllKeepServer() {
+        val ids = mutable.value.conflicts.filterNot { it.resolutionPending }.map { it.id }.toSet()
+        if (ids.isEmpty() || mutable.value.recording.isNotEmpty()) return
+        mutable.update { it.copy(recording=it.recording+ids,message=null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try { controller.resolveAllKeepServer(true) }
+            catch(cancel:CancellationException) { throw cancel }
+            catch(error:Exception) {
+                android.util.Log.w("NodusConflicts", "resolve_all_failed type=${error.javaClass.simpleName} code=${error.message}")
+                mutable.update { it.copy(message=actionMessage(error)) }
+            }
+            finally { mutable.update { it.copy(recording=it.recording-ids) } }
         }
     }
 }

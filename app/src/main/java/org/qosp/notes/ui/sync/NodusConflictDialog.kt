@@ -1,6 +1,11 @@
 package org.qosp.notes.ui.sync
 
 import android.content.Context
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.qosp.notes.R
@@ -9,10 +14,24 @@ import org.qosp.notes.data.sync.nodus.integration.NodusConflictView
 internal fun buildNodusConflictDialog(
     context: Context, conflict: NodusConflictView, active: Boolean, resolve: (Boolean) -> Unit
 ): AlertDialog {
-    val details = buildString {
+    val palette = conflictDiffPalette(context)
+    val details = SpannableStringBuilder().apply {
         append(conflict.description)
-        conflict.proposed?.let { append("\n\n"); append(context.getString(R.string.nodus_conflict_proposed)); append("\n"); append(it) }
-        conflict.current?.let { append("\n\n"); append(context.getString(R.string.nodus_conflict_current)); append("\n"); append(it) }
+        val diffLines = computeConflictDiff(conflict.current, conflict.proposed, contextLines = 2)
+        if (diffLines.isNotEmpty()) {
+            append("\n\n")
+            val serverLabelStart = length
+            append("- ${context.getString(R.string.nodus_conflict_label_server)}")
+            setSpan(ForegroundColorSpan(palette.removedMarker), serverLabelStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), serverLabelStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("   ")
+            val clientLabelStart = length
+            append("+ ${context.getString(R.string.nodus_conflict_label_client)}")
+            setSpan(ForegroundColorSpan(palette.addedMarker), clientLabelStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), clientLabelStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("\n\n")
+            append(renderConflictDiff(context, diffLines).text)
+        }
         if (conflict.resolutionPending || !active) {
             append("\n\n")
             append(context.getString(if (conflict.resolutionPending) R.string.nodus_conflict_waiting else R.string.nodus_conflict_paused))
