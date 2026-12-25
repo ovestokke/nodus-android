@@ -60,4 +60,6 @@
     <string name="nodus_conflicts_refresh" translatable="false">Refresh conflicts</string>
     <string name="nodus_conflicts_refreshing" translatable="false">Refreshing conflicts…</string>
     <string name="nodus_conflicts_load_failed" translatable="false">Could not refresh conflicts. Retained versions are unchanged. Try again when connected.</string>
+    <string name="nodus_share_empty_note" translatable="false">Nothing to share</string>
+    <string name="nodus_share_unavailable" translatable="false">No app available to share this note</string>
 </resources>

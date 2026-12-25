@@ -145,6 +145,7 @@ import org.qosp.notes.ui.utils.requestFocusAndKeyboard
 import org.qosp.notes.ui.utils.resId
 import org.qosp.notes.ui.utils.resolveAttribute
 import org.qosp.notes.ui.utils.shareAttachment
+import org.qosp.notes.ui.utils.formatNoteForShare
 import org.qosp.notes.ui.utils.shareNote
 import org.qosp.notes.ui.utils.setHttpLinkText
 import org.qosp.notes.ui.utils.viewBinding
@@ -570,7 +571,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 R.id.action_share -> {
-                    shareNote(requireContext(), note)
+                    shareNote(requireContext(), currentNoteForShare(note))
                 }
 
                 R.id.action_nodus_attachment_order -> NodusAttachmentEditDialog.order(note.id).show(parentFragmentManager,"attachment-order")
@@ -846,6 +847,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             item.isEnabled = note.id > 0L || when (item.itemId) {
                 R.id.action_change_color, R.id.action_attach_file, R.id.action_take_photo, R.id.action_record_audio -> true
                 R.id.action_convert_note -> !model.isCreatingDraft
+                R.id.action_share -> formatNoteForShare(currentNoteForShare(note)) != null
                 else -> false
             }
         }
@@ -1609,6 +1611,15 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         fabChangeMode.contentDescription = getString(if (model.inEditMode) R.string.nodus_preview else R.string.nodus_edit)
         if (model.inEditMode) pendingPreviewNote = null else note?.let(::renderPreview)
         setMarkdownToolbarVisibility(note)
+    }
+
+    private fun currentNoteForShare(note: Note): Note {
+        if (isFirstLoad) return note
+        return note.copy(
+            title = if (model.inEditMode) binding.editTextTitle.text?.toString() ?: note.title else note.title,
+            content = if (!isList && model.inEditMode) binding.editTextContent.text?.toString() ?: note.content else note.content,
+            taskList = if (isList) tasksAdapter.tasks.map { it.copy() } else note.taskList,
+        )
     }
 
     private fun hasNoteEmptyContent(note: Note? = data.note): Boolean {

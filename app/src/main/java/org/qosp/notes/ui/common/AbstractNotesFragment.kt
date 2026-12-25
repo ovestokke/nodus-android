@@ -434,6 +434,9 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
                     activityModel.notesToBackup = selectedNotes.toSet()
                     exportNotesLauncher.launch(null)
                 }
+                R.id.action_share_selected -> {
+                    selectedNotes.singleOrNull()?.let { shareNote(requireContext(), it) }
+                }
                 R.id.action_more_note_actions -> {
                     clearSelectionAfterAction = false
                     selectedNotes.singleOrNull()?.let { note ->
@@ -477,6 +480,7 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
     }
 
     private fun setSelectionModeUI(selectedNotesCount: Int) {
+        secondaryToolbar?.menu?.findItem(R.id.action_share_selected)?.isVisible = selectedNotesCount == 1
         secondaryToolbar?.menu?.findItem(R.id.action_more_note_actions)?.isVisible = selectedNotesCount == 1
         if (selectedNotesCount > 0) {
             toolbar?.isVisible = false

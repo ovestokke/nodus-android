@@ -41,6 +41,12 @@
             android:title="@string/action_export"
             app:showAsAction="never"/>
     <item
+            android:id="@+id/action_share_selected"
+            android:title="@string/action_share"
+            android:icon="@drawable/ic_share"
+            android:visible="false"
+            app:showAsAction="ifRoom"/>
+    <item
             android:id="@+id/action_more_note_actions"
             android:title="@string/nodus_more_note_actions"
             app:showAsAction="never"/>
