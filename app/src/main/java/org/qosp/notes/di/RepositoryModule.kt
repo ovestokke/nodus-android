@@ -2,6 +2,7 @@ package org.qosp.notes.di
 
 import org.koin.core.module.dsl.singleOf
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.qosp.notes.preferences.*
 import org.qosp.notes.ui.utils.ConnectionManager
 import org.koin.dsl.bind
@@ -38,13 +39,26 @@ object RepositoryModule {
 
         single {
             val context=androidContext()
-            fun enqueue(policy:androidx.work.ExistingWorkPolicy) = androidx.work.WorkManager.getInstance(context).enqueueUniqueWork("NODUS_MANUAL",policy,
+            val syncScope=get<org.qosp.notes.di.SyncScope>()
+            fun enqueue(policy:androidx.work.ExistingWorkPolicy, expedited:Boolean=false) = androidx.work.WorkManager.getInstance(context).enqueueUniqueWork("NODUS_MANUAL",policy,
                 androidx.work.OneTimeWorkRequestBuilder<org.qosp.notes.components.workers.NodusSyncWorker>()
-                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
-            NodusController(get(),get(),get(),get(),get(),NodusHttpEngineTransport(),NodusHttpPairingTransport(),get(),
+                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                    .apply { if(expedited) setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
+                    .build())
+            lateinit var controller: NodusController
+            controller = NodusController(get(),get(),get(),get(),get(),NodusHttpEngineTransport(),NodusHttpPairingTransport(),get(),
                 networkAllowed={get<ConnectionManager>().isConnectionAvailable(get<PreferenceRepository>().get<SyncMode>().first(),CloudService.NODUS)},
                 schedule={ enqueue(androidx.work.ExistingWorkPolicy.KEEP) },
-                scheduleResolution={ enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE) })
+                scheduleResolution={
+                    enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, expedited=true)
+                    syncScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val result = controller.execute()
+                            if (result.pending || result.retryAtMillis != null) enqueue(androidx.work.ExistingWorkPolicy.KEEP)
+                        }
+                    }
+                })
+            controller
         }
 
         singleOf(::NoteRepositoryImpl) bind NoteRepository::class

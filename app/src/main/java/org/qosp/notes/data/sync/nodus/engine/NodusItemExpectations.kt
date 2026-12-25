@@ -26,20 +26,32 @@ internal fun affectsItemExpectation(draft: NodusDraft, wireId: String): Boolean 
     }
 }
 
-internal suspend fun resolveItemExpectation(dao: NodusDao, connectionId: String, wireId: String, basis: NodusItemExpectation): String? {
+internal sealed interface ItemExpectationResolution {
+    data class Revision(val value: String) : ItemExpectationResolution
+    data object Superseded : ItemExpectationResolution
+    data object Pending : ItemExpectationResolution
+}
+
+internal suspend fun resolveItemExpectationResult(dao: NodusDao, connectionId: String, wireId: String, basis: NodusItemExpectation): ItemExpectationResolution {
     val acknowledged = mutableListOf<Pair<NodusOutbox,String>>()
     for (id in basis.operationIds) {
-        var op = dao.outbox(connectionId, id) ?: return null
-        val acknowledgement = operationAcknowledgement(dao, connectionId, id) ?: return null
-        val revision = acknowledgement.revision ?: continue // Discarded: retain the frozen expectation.
+        var op = dao.outbox(connectionId, id) ?: return ItemExpectationResolution.Pending
+        val acknowledgement = operationAcknowledgement(dao, connectionId, id) ?: return ItemExpectationResolution.Pending
+        if (acknowledgement.discarded) return ItemExpectationResolution.Superseded
+        val revision = acknowledgement.revision ?: continue
         if (op.path.startsWith("/api/v2/conflicts/") && op.path.endsWith("/apply")) {
-            val record = dao.conflict(connectionId, op.path.split('/')[4]) ?: return null
-            val proposal = NodusJson.decode(V2Conflict.serializer(), wireString(record.body)).operation as? V2Proposal.Native ?: return null
+            val record = dao.conflict(connectionId, op.path.split('/')[4]) ?: return ItemExpectationResolution.Pending
+            val proposal = NodusJson.decode(V2Conflict.serializer(), wireString(record.body)).operation as? V2Proposal.Native ?: return ItemExpectationResolution.Pending
             val input = NodusJson.format.parseToJsonElement(NodusJson.encode(V2Proposal.serializer(), proposal)).jsonObject.getValue("input")
             op = op.copy(method = proposal.method, path = proposal.path, body = input.toString().toByteArray())
         }
         if (decimalCompare(revision, basis.revision) > 0 && acknowledged.none { it.second == revision && it.first.path == op.path }) acknowledged += op to revision
     }
+    val resolved = simulateItemExpectation(wireId, basis, acknowledged)
+    return if (resolved != null) ItemExpectationResolution.Revision(resolved) else ItemExpectationResolution.Pending
+}
+
+private fun simulateItemExpectation(wireId: String, basis: NodusItemExpectation, acknowledged: List<Pair<NodusOutbox, String>>): String? {
     if (!basis.completeHistory) {
         // A successful direct mutation defines this item's revision regardless of an older
         // missing history prefix. Do not infer positions/kinds for subsequent broad edits.

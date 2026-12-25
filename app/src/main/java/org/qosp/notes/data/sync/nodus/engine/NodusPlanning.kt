@@ -142,17 +142,33 @@ internal class NodusPlanning(private val db: AppDatabase, private val connection
         var bytes = draft.body
         if (draft.itemExpectation != null) {
             val mapping = requireNotNull(dao.mapping(connectionId, intent.mappingId))
-            val revision = resolveItemExpectation(dao, connectionId, mapping.wireId, draft.itemExpectation)
-                ?: if (!draft.itemExpectation.completeHistory) unchangedItemAfterAuthoritativeRead(dao, connectionId, mapping, intent.intentId, draft.itemExpectation) else null
-            if (revision == null) return@withTransaction false
-            val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
-            fields["expectedRevision"] = JsonPrimitive(revision)
-            bytes = JsonObject(fields).toString().toByteArray()
+            when (val resolved = resolveItemExpectationResult(dao, connectionId, mapping.wireId, draft.itemExpectation)) {
+                ItemExpectationResolution.Superseded -> {
+                    dao.supersedeIntent(connectionId, intent, draft.method, draft.path, bytes, draft.deviceId, draft.requestId, draft.credentialEpoch, newNodusId())
+                    return@withTransaction true
+                }
+                ItemExpectationResolution.Pending -> {
+                    val fallback = if (!draft.itemExpectation.completeHistory) unchangedItemAfterAuthoritativeRead(dao, connectionId, mapping, intent.intentId, draft.itemExpectation) else null
+                    if (fallback == null) return@withTransaction false
+                    val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
+                    fields["expectedRevision"] = JsonPrimitive(fallback)
+                    bytes = JsonObject(fields).toString().toByteArray()
+                }
+                is ItemExpectationResolution.Revision -> {
+                    val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
+                    fields["expectedRevision"] = JsonPrimitive(resolved.value)
+                    bytes = JsonObject(fields).toString().toByteArray()
+                }
+            }
         }
         if (draft.predecessor != null) {
             val predecessor = dao.outbox(connectionId, draft.predecessor) ?: return@withTransaction false
             if (predecessor.state != NodusOutboxState.RETIRED) return@withTransaction false
             val acknowledged = operationAcknowledgement(dao, connectionId, predecessor.operationId) ?: return@withTransaction false
+            if (acknowledged.discarded) {
+                dao.supersedeIntent(connectionId, intent, draft.method, draft.path, bytes, draft.deviceId, draft.requestId, draft.credentialEpoch, newNodusId())
+                return@withTransaction true
+            }
             acknowledged.revision?.let { revision ->
                 val fields = NodusJson.format.parseToJsonElement(wireString(bytes)).jsonObject.toMutableMap()
                 fields["expectedRevision"] = JsonPrimitive(revision)

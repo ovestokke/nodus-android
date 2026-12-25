@@ -518,8 +518,15 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
             val removed = if (userReminderRemoval) deltaBefore.notes.flatMap { it.reminders }.map { it.id }.toSet() - deltaAfter.notes.flatMap { it.reminders }.map { it.id }.toSet() else emptySet()
             recordInactiveRemovals(removed)
             val latest = db.nodusDao.latestPendingCapture(connectionId)
-            fun textOnly(a: LocalGraph, b: LocalGraph): Boolean = a.version==2 && b.version==2 && a.lifetimes==b.lifetimes && a.tags==b.tags && a.notebooks==b.notebooks && a.notes.size==b.notes.size && a.notes.zip(b.notes).all { (old,new) -> old.copy(title=new.title,content=new.content,modifiedDate=new.modifiedDate)==new }
-            val coalesce = latest?.takeIf { it.state == "PENDING" && it.deviceId == authorized.installationDeviceId && it.credentialEpoch == authorized.credentialEpoch && !userReminderRemoval && textOnly(deltaBefore,deltaAfter) && localJson.decodeFromString<LocalGraph>(it.afterBody)==deltaBefore }
+            fun sameTaskShape(old: List<NoteTask>, new: List<NoteTask>): Boolean =
+                old.size == new.size && old.zip(new).all { (a, b) -> a.id == b.id && a.localKey == b.localKey && a.isDone == b.isDone }
+            fun editableTextOnly(a: LocalGraph, b: LocalGraph): Boolean =
+                a.version == 2 && b.version == 2 && a.lifetimes == b.lifetimes && a.tags == b.tags && a.notebooks == b.notebooks &&
+                a.notes.size == b.notes.size && a.notes.zip(b.notes).all { (old, new) ->
+                    old.copy(title = new.title, content = new.content, taskList = new.taskList, modifiedDate = new.modifiedDate) == new &&
+                        (old.taskList == new.taskList || sameTaskShape(old.taskList, new.taskList))
+                }
+            val coalesce = latest?.takeIf { it.state == "PENDING" && it.deviceId == authorized.installationDeviceId && it.credentialEpoch == authorized.credentialEpoch && !userReminderRemoval && editableTextOnly(deltaBefore,deltaAfter) && localJson.decodeFromString<LocalGraph>(it.afterBody)==deltaBefore }
             val capture = NodusLocalCapture(connectionId=connectionId, deviceId=requireNotNull(authorized.installationDeviceId), credentialEpoch=requireNotNull(authorized.credentialEpoch), generation=generation,
                 beforeBody=coalesce?.beforeBody ?: localJson.encodeToString(deltaBefore), afterBody=localJson.encodeToString(deltaAfter),
                 removedReminders=localJson.encodeToString((coalesce?.let { localJson.decodeFromString<List<Long>>(it.removedReminders) } ?: emptyList()) + removed))

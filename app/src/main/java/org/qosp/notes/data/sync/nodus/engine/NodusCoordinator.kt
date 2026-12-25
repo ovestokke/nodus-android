@@ -100,7 +100,7 @@ internal class NodusCoordinator(
         }
         repeat(maxPages) { index ->
             val old = dao.cursor(connectionId, "v2", NodusStream.CONFLICTS)
-            val query = mutableMapOf("after" to (old?.cursor ?: "0"), "limit" to "10")
+            val query = mutableMapOf("after" to (old?.cursor ?: "0"), "limit" to "100")
             old?.until?.let { query["until"] = it }
             val current = checkedConfiguration() ?: return@withLock NodusSyncProgress(index, true, listOf("configuration_mismatch"))
             val response = transport.get(current, "/api/v2/conflicts", query)

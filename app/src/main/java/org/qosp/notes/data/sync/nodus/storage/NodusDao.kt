@@ -29,6 +29,8 @@ abstract class NodusDao {
     abstract suspend fun resolvingPaths(connectionId:String):List<String>
     @Query("SELECT * FROM nodus_outbox WHERE connectionId=:connectionId AND state!='RETIRED' AND path IN (:applyPath,:discardPath)")
     abstract suspend fun pendingResolutions(connectionId:String,applyPath:String,discardPath:String):List<NodusOutbox>
+    @Query("SELECT EXISTS(SELECT 1 FROM nodus_outbox WHERE connectionId=:connectionId AND mappingId=:mappingId AND state!='RETIRED' AND path LIKE '/api/v2/conflicts/%/apply')")
+    abstract suspend fun hasPendingResourceApply(connectionId: String, mappingId: String): Boolean
     @Query("SELECT * FROM nodus_outbox WHERE connectionId=:connectionId ORDER BY rowid")
     abstract suspend fun operations(connectionId: String): List<NodusOutbox>
     @Query("SELECT * FROM nodus_intents WHERE connectionId=:connectionId ORDER BY rowid")
@@ -564,6 +566,54 @@ abstract class NodusDao {
         require(op.state in setOf(NodusOutboxState.RECEIPTED, NodusOutboxState.CONFLICT))
         require(latestEvidence(connectionId, operationId)?.kind in setOf(NodusEvidenceKind.RECEIPT, NodusEvidenceKind.CONFLICT))
         updateOutboxState(connectionId, operationId, NodusOutboxState.RETIRED)
+    }
+
+    /** Retire a stale unprepared intent whose conflicted predecessor was discarded,
+     * so it is never sent with an outdated expectedRevision and never blocks projection.
+     */
+    @Transaction
+    open suspend fun supersedeIntent(connectionId: String, intent: NodusIntent, method: String, path: String, body: ByteArray, deviceId: String, requestId: String, credentialEpoch: String, evidenceId: String) {
+        requireConnection(connectionId)
+        if (outbox(connectionId, intent.intentId) != null) return
+        val mapping = requireNotNull(mapping(connectionId, intent.mappingId))
+        insertOutbox(
+            NodusOutbox(
+                connectionId = connectionId,
+                operationId = intent.intentId,
+                intentId = intent.intentId,
+                mappingId = intent.mappingId,
+                generation = intent.generation,
+                apiVersion = "v2",
+                method = method,
+                path = path,
+                contentType = "application/json",
+                body = body,
+                sourceFileId = null,
+                sourceSha256 = null,
+                sourceSize = null,
+                deviceId = deviceId,
+                requestId = requestId,
+                credentialEpoch = credentialEpoch,
+                state = NodusOutboxState.RETIRED,
+            )
+        )
+        insertEvidence(
+            NodusEvidence(
+                connectionId = connectionId,
+                evidenceId = evidenceId,
+                operationId = intent.intentId,
+                credentialEpoch = credentialEpoch,
+                kind = NodusEvidenceKind.UNKNOWN,
+                httpStatus = null,
+                body = null,
+                conflictId = null,
+                errorCode = null,
+            )
+        )
+        val (type, wireId) = if (mapping.parentId.isNotEmpty()) NodusResourceType.NOTE to mapping.parentId else mapping.resourceType to mapping.wireId
+        mappingByWire(connectionId, type, wireId)?.let { root ->
+            tracking(connectionId, root.mappingId)?.let { putTracking(it.copy(projectionPending = true)) }
+        }
     }
 
     /** Retain but permanently suppress an apply that became forbidden historical evidence. */

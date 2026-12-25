@@ -722,6 +722,69 @@ class NodusControllerTest {
         assertArrayEquals(byteArrayOf(1,2,3),File(java.net.URI(projected.attachments.single().path)).readBytes())
         assertFalse(sent.any{wireString(it.body ?: byteArrayOf()).contains("private")})
     }
+
+    @Test fun resolvingConflictFamilyDiscardsPendingChildrenAndBlocksConcurrentResourceApply():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val config=credentials.configuration()!!
+        val note=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="family-note",revision="20",state=NoteState.LIVE,trashedAt=null)
+        freshNote=note
+        val edit=V2EditNote(config.deviceId,"family-req","1",title=WireField.Present("client title"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/family-note",edit,NodusJson.encode(V2EditNote.serializer(),edit))
+        conflict=V2Conflict("parent-c",ConflictState.PENDING,"","revision_mismatch",proposal,note);controller.refreshConflicts()
+        conflict=V2Conflict("child-c",ConflictState.PENDING,"parent-c","revision_mismatch",proposal,note);controller.refreshConflicts()
+        val otherEdit=V2EditNote(config.deviceId,"other-req","1",pinned=WireField.Present(true))
+        val otherProposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/family-note",otherEdit,NodusJson.encode(V2EditNote.serializer(),otherEdit))
+        conflict=V2Conflict("other-c",ConflictState.PENDING,"","revision_mismatch",otherProposal,note);controller.refreshConflicts()
+        dao.putIntegration(dao.integration()!!.copy(retryAtMillis=clock+60_000))
+
+        controller.resolve("parent-c",true,true)
+        assertNull(dao.integration()!!.retryAtMillis)
+        assertTrue(dao.operations(id).any { it.path=="/api/v2/conflicts/parent-c/apply" })
+        assertTrue(dao.operations(id).any { it.path=="/api/v2/conflicts/child-c/discard" })
+        val race=assertThrows(IllegalArgumentException::class.java){runBlocking{controller.resolve("other-c",true,true)}}
+        assertEquals("resolution_already_pending",race.message)
+    }
+
+    @Test fun resolveAllKeepServerQueuesDiscardsForAllPendingConflictsAndClearsBackoff():Unit=runBlocking {
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val config=credentials.configuration()!!
+        val note=NodusJson.decode(V2Note.serializer(),NodusFixtures.note).copy(id="n-all",state=NoteState.LIVE,trashedAt=null)
+        val edit=V2EditNote(config.deviceId,"req-all","1",title=WireField.Present("local"))
+        val proposal=V2Proposal.Native("v2","PATCH","/api/v2/notes/n-all",edit,NodusJson.encode(V2EditNote.serializer(),edit))
+        conflict=V2Conflict("c-one",ConflictState.PENDING,"","revision_mismatch",proposal,note);controller.refreshConflicts()
+        conflict=V2Conflict("c-two",ConflictState.PENDING,"","revision_mismatch",proposal,note);controller.refreshConflicts()
+        dao.putIntegration(dao.integration()!!.copy(retryAtMillis=clock+60_000))
+
+        controller.resolveAllKeepServer(true)
+        assertNull(dao.integration()!!.retryAtMillis)
+        assertEquals(setOf("/api/v2/conflicts/c-one/discard","/api/v2/conflicts/c-two/discard"),dao.operations(id).map { it.path }.toSet())
+    }
+
+    @Test fun checklistToggleDoesNotEmitRedundantNoteEditAndTextCoalesces():Unit=runBlocking {
+        val localId=db.noteDao.insert(Note(title="list",isList=true,taskList=listOf(NoteTask(0,"Milk",false))).toEntity())
+        configure();controller.activate(true)
+        val id=controller.status().connectionId!!
+        val config=credentials.configuration()!!
+        val compiler=NodusCaptureCompiler(db,bridge,NodusAttachments(db,id,{config},bytes,http,binary))
+        compiler.compile()
+        val initialOps=dao.operations(id).size
+        bridge.mutate {
+            val current=db.noteDao.getById(localId).first()!!
+            db.noteDao.update(current.copy(taskList=listOf(current.taskList.single().copy(content="Milky")),modifiedDate=current.modifiedDate+1).toEntity())
+        }
+        bridge.mutate {
+            val current=db.noteDao.getById(localId).first()!!
+            db.noteDao.update(current.copy(taskList=listOf(current.taskList.single().copy(content="Milky way")),modifiedDate=current.modifiedDate+2).toEntity())
+        }
+        assertEquals(1,dao.pendingCaptures(id,10).size)
+        compiler.compile()
+        val addedIntents=dao.intents(id).drop(initialOps).map(::decodeDraft)
+        assertEquals(1,addedIntents.size)
+        assertTrue(addedIntents.single().path.contains("/items/"))
+        assertFalse(addedIntents.any { it.method=="PATCH" && !it.path.contains("/items/") })
+    }
 }
 
 private class RoundTripServer:NodusEngineTransport,NodusBinaryTransport {

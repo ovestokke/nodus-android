@@ -18,6 +18,30 @@ internal fun V2Proposal.Native.alreadySatisfied(note: V2Note): Boolean {
             val target = NodusJson.format.encodeToJsonElement(V2Note.serializer(), note).jsonObject
             fields.isNotEmpty() && fields.all { (field, value) -> target[field] == value }
         }
+        is V2Toggle -> {
+            if (note.state != NoteState.LIVE || note.kind != NoteKind.CHECKLIST) return false
+            val itemId = path.removePrefix("$root/items/").removeSuffix("/checked")
+            path == "$root/items/$itemId/checked" &&
+                note.items.any { it.id == itemId && !it.deleted && it.checked == edit.checked }
+        }
+        is V2ChildDelete -> {
+            if (note.state != NoteState.LIVE) return false
+            when {
+                path.startsWith("$root/items/") -> {
+                    val itemId = path.removePrefix("$root/items/")
+                    note.items.none { it.id == itemId && !it.deleted }
+                }
+                path.startsWith("$root/reminders/") -> {
+                    val reminderId = path.removePrefix("$root/reminders/")
+                    note.reminders.none { it.id == reminderId && !it.deleted }
+                }
+                path.startsWith("$root/attachments/") -> {
+                    val attachmentId = path.removePrefix("$root/attachments/")
+                    note.attachments.none { it.id == attachmentId && !it.deleted }
+                }
+                else -> false
+            }
+        }
         else -> false
     }
 }
@@ -25,7 +49,7 @@ internal fun V2Proposal.Native.alreadySatisfied(note: V2Note): Boolean {
 /** A discarded proposal has no resource acknowledgement. Never use its conflict revision
  * as a note/item revision or silently rebase later local edits onto the server version.
  */
-internal data class NodusAcknowledgement(val revision: String?)
+internal data class NodusAcknowledgement(val revision: String?, val discarded: Boolean = false)
 
 internal suspend fun conflictDiscarded(dao: NodusDao, connectionId: String, conflictId: String): Boolean =
     dao.conflict(connectionId, conflictId)?.state == "discarded" ||
@@ -42,17 +66,22 @@ internal suspend fun operationAcknowledgement(dao: NodusDao, connectionId: Strin
     if (conflicts.isEmpty()) {
         val latest = dao.latestEvidence(connectionId, operationId)
         if (latest?.kind == NodusEvidenceKind.RECEIPT && operation.path.startsWith("/api/v2/conflicts/") && operation.path.endsWith("/discard"))
-            return NodusAcknowledgement(null)
-        return latest?.resourceRevision?.let(::NodusAcknowledgement)
+            return NodusAcknowledgement(null, discarded = true)
+        if (latest?.kind == NodusEvidenceKind.UNKNOWN && latest.errorCode == null)
+            return NodusAcknowledgement(null, discarded = true)
+        return latest?.resourceRevision?.let { NodusAcknowledgement(it) }
     }
     if (conflicts.size > 100) return null
     var revision: String? = null
+    var anyDiscarded = false
     for (evidence in conflicts) {
         val id = evidence.conflictId ?: return null
         val applied = dao.resolutionReceipt(connectionId, "/api/v2/conflicts/$id/apply")?.resourceRevision
         if (applied != null) {
             if (revision == null || decimalCompare(applied, revision) > 0) revision = applied
-        } else if (!conflictDiscarded(dao, connectionId, id) && conflictAppliedRevision(dao, connectionId, id) == null) return null
+        } else if (conflictDiscarded(dao, connectionId, id)) {
+            anyDiscarded = true
+        } else if (conflictAppliedRevision(dao, connectionId, id) == null) return null
     }
-    return NodusAcknowledgement(revision)
+    return NodusAcknowledgement(revision, discarded = revision == null && anyDiscarded)
 }

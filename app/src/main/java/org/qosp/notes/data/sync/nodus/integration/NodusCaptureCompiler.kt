@@ -127,7 +127,12 @@ internal class NodusCaptureCompiler(private val db: AppDatabase, private val bri
                 val prior=requireNotNull(old)
                 require(prior.creationDate==note.creationDate) { "immutable_authored_at_changed" }
                 if(prior.isDeleted && !note.isDeleted) plan.enqueue(root.mappingId,lifecycle=LifecycleAction.RESTORE) { V2Lifecycle(it.deviceId,it.requestId,it.revision) }
-                if(prior.title!=note.title || prior.content!=note.content || prior.isArchived!=note.isArchived || prior.isPinned!=note.isPinned || prior.isHidden!=note.isHidden || prior.isMarkdownEnabled!=note.isMarkdownEnabled || prior.color!=note.color || prior.notebookId!=note.notebookId || prior.tags!=note.tags || prior.modifiedDate!=note.modifiedDate) {
+                val textBodyChanged = !prior.isList && !note.isList && prior.content != note.content
+                val noteFieldsChanged = prior.title != note.title || textBodyChanged || prior.isArchived != note.isArchived ||
+                    prior.isPinned != note.isPinned || prior.isHidden != note.isHidden ||
+                    prior.isMarkdownEnabled != note.isMarkdownEnabled || prior.color != note.color ||
+                    prior.notebookId != note.notebookId || prior.tags != note.tags
+                if(noteFieldsChanged) {
                     val detach=plan.enqueue(root.mappingId) { V2EditNote(it.deviceId,it.requestId,it.revision,body.title,body.text,body.archived,body.pinned,body.hidden,body.markdownEnabled,body.color,body.notebookId,body.tagIds,editedAt=body.editedAt) }
                     for(tag in prior.tags.filter { oldTag -> note.tags.none { it.id==oldTag.id } }) detachDependencies.getOrPut(NodusResourceType.TAG to tag.id) { mutableListOf() }.add(detach)
                     prior.notebookId?.takeIf { it!=note.notebookId }?.let { id -> detachDependencies.getOrPut(NodusResourceType.NOTEBOOK to id) { mutableListOf() }.add(detach) }
