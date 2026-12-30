@@ -38,6 +38,7 @@ import org.qosp.notes.data.sync.nodus.integration.NodusMarkdownAttachments
 import org.qosp.notes.data.sync.nodus.integration.NodusSourceRange
 import org.qosp.notes.data.sync.nodus.integration.NodusMarkdownAttachment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import org.qosp.notes.ui.editor.markdown.MarkdownTaskLists
 import org.qosp.notes.ui.editor.markdown.NoteMarkdownRenderer
 import androidx.annotation.ColorInt
 import androidx.appcompat.widget.Toolbar
@@ -183,6 +184,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     private var markwonTextWatcher: TextWatcher? = null
     private var markdownExecutor: ExecutorService? = null
     private var pendingPreviewNote: Note? = null
+    private var pendingPreviewToggle: Pair<Long, String>? = null
     private var onBackPressHandled: Boolean = false
 
     @ColorInt
@@ -455,6 +457,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         data = Data()
         isFirstLoad = true
         pendingPreviewNote = null
+        pendingPreviewToggle = null
 
         if (model.isNotInitialized) {
             model.initialize(
@@ -629,6 +632,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         markdownExecutor?.shutdownNow()
         markdownExecutor = null
         pendingPreviewNote = null
+        pendingPreviewToggle = null
         itemTouchHelper.attachToRecyclerView(null)
         attachmentsAdapter.listener = null
         tasksAdapter.listener = null
@@ -1254,14 +1258,59 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             // Always add new tasks at the top (position 0)
             addTask(0)
         }
+
+        MarkdownTaskLists.attachTaskToggleTouchListener(textViewContentPreview) { taskIndex ->
+            togglePreviewMarkdownTask(taskIndex)
+        }
     }
 
     private fun samePreviewInput(previous: Note?, note: Note): Boolean = previous != null &&
         previous.id == note.id && previous.content == note.content &&
         previous.isMarkdownEnabled == note.isMarkdownEnabled && previous.attachments == note.attachments
 
+    private fun applyPreviewMarkdown(note: Note, content: String = note.content) {
+        val preview = binding.textViewContentPreview
+        if (note.isMarkdownEnabled) {
+            noteMarkdown.forNote(
+                noteId = note.id,
+                renderContext = preview.context,
+                interactiveTasks = !note.isDeleted,
+            ) { destination -> saveInlineAsset(note.id, destination) }
+                .applyTo(preview, content) {
+                    tableReplacement = { Code(getString(R.string.message_cannot_preview_table)) }
+                    maximumTableColumns = 15
+                }
+        } else {
+            preview.setHttpLinkText(content)
+        }
+    }
+
+    private fun togglePreviewMarkdownTask(taskIndex: Int) {
+        val note = data.note ?: return
+        if (model.inEditMode || note.isList || note.isDeleted || !note.isMarkdownEnabled) return
+        val currentContent = pendingPreviewToggle?.takeIf { it.first == note.id }?.second ?: note.content
+        val updated = MarkdownTaskLists.toggleTask(currentContent, taskIndex) ?: return
+        val persisted = if (data.nodusSelected || model.hasNodusExitWork) updated else updated.trim()
+        pendingPreviewToggle = note.id to persisted
+        pendingPreviewNote = null
+        binding.editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
+            setText(persisted)
+        }
+        model.setNoteContent(persisted)
+        applyPreviewMarkdown(note, persisted)
+    }
+
     /** Coalesce visible preview work without caching attachment-resolution results. */
     private fun renderPreview(note: Note) {
+        val pending = pendingPreviewToggle?.takeIf { it.first == note.id }?.second
+        if (pending != null) {
+            if (note.content == pending) {
+                pendingPreviewToggle = null
+                return
+            }
+            if (model.hasActiveContentWrite(note.id)) return
+            pendingPreviewToggle = null
+        }
         if (model.inEditMode || note.isList || samePreviewInput(pendingPreviewNote, note)) return
         val origin = view ?: return
         val preview = binding.textViewContentPreview
@@ -1269,13 +1318,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         preview.post {
             if (view !== origin || model.inEditMode || pendingPreviewNote !== note) return@post
             if (!samePreviewInput(data.note, note)) { pendingPreviewNote = null; return@post }
-            if (note.isMarkdownEnabled) {
-                noteMarkdown.forNote(note.id) { destination -> saveInlineAsset(note.id, destination) }
-                    .applyTo(preview, note.content) {
-                        tableReplacement = { Code(getString(R.string.message_cannot_preview_table)) }
-                        maximumTableColumns = 15
-                    }
-            } else preview.setHttpLinkText(note.content)
+            applyPreviewMarkdown(note)
             pendingPreviewNote = null
         }
     }
@@ -1609,7 +1652,12 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
 
         fabChangeMode.setImageResource(if (model.inEditMode) R.drawable.ic_show else R.drawable.ic_pencil)
         fabChangeMode.contentDescription = getString(if (model.inEditMode) R.string.nodus_preview else R.string.nodus_edit)
-        if (model.inEditMode) pendingPreviewNote = null else note?.let(::renderPreview)
+        if (model.inEditMode) {
+            pendingPreviewNote = null
+            pendingPreviewToggle = null
+        } else {
+            note?.let(::renderPreview)
+        }
         setMarkdownToolbarVisibility(note)
     }
 
@@ -1617,7 +1665,10 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         if (isFirstLoad) return note
         return note.copy(
             title = if (model.inEditMode) binding.editTextTitle.text?.toString() ?: note.title else note.title,
-            content = if (!isList && model.inEditMode) binding.editTextContent.text?.toString() ?: note.content else note.content,
+            content = if (!isList) {
+                if (model.inEditMode) binding.editTextContent.text?.toString() ?: note.content
+                else pendingPreviewToggle?.takeIf { it.first == note.id }?.second ?: note.content
+            } else note.content,
             taskList = if (isList) tasksAdapter.tasks.map { it.copy() } else note.taskList,
         )
     }

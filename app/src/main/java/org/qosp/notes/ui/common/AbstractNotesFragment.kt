@@ -177,10 +177,11 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
             }
         }
 
+        val renderContext = requireContext()
         recyclerAdapter = NoteRecyclerAdapter(
             listener = listener,
             markwon = markwon,
-            noteMarkwon = { note -> noteMarkdown.forNote(note.id) },
+            noteMarkwon = { note -> noteMarkdown.forNote(note.id, renderContext = renderContext) },
         ).apply {
             stateRestorationPolicy = RecyclerView.Adapter.StateRestorationPolicy.PREVENT_WHEN_EMPTY
             showHiddenNotes = this@AbstractNotesFragment.showHiddenNotes

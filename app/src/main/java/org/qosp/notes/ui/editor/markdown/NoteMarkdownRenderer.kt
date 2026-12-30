@@ -39,7 +39,12 @@ class NoteMarkdownRenderer internal constructor(
         }
         .build()
 
-    fun forNote(noteId: Long, onFileLink: (String) -> Unit = {}): Markwon {
+    fun forNote(
+        noteId: Long,
+        renderContext: Context = context,
+        interactiveTasks: Boolean = false,
+        onFileLink: (String) -> Unit = {},
+    ): Markwon {
         val images = CoilImagesPlugin.create(object : CoilImagesPlugin.CoilStore {
             override fun load(drawable: AsyncDrawable): ImageRequest {
                 val destination = drawable.destination
@@ -60,7 +65,13 @@ class NoteMarkdownRenderer internal constructor(
             if (NodusLocalAssets.blobId(destination) != null) onFileLink(destination)
             else openHttpLink(view.context, destination)
         }
-        return MarkwonModule.getMarkwon(context, preferences, images, links)
+        return MarkwonModule.getMarkwon(
+            context = renderContext,
+            preferenceRepository = preferences,
+            images = images,
+            links = links,
+            interactiveTasks = interactiveTasks,
+        )
     }
 }
 

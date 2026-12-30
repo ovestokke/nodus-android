@@ -53,27 +53,29 @@ fun ExtendedEditText.insertMarkdown(markdownSpan: MarkdownSpan) {
     }
 }
 
+private val CHECK_LINE_REGEX = Regex("^(\\s*[-+*]\\s+)\\[([ xX])](\\s.*|$)")
+
+internal fun toggleMarkdownCheckLine(line: String): String {
+    val match = CHECK_LINE_REGEX.matchEntire(line)
+    if (match != null) {
+        val prefix = match.groupValues[1]
+        val marker = match.groupValues[2]
+        val rest = match.groupValues[3]
+        val toggled = if (marker.equals("x", ignoreCase = true)) " " else "x"
+        val normalizedRest = if (rest.isEmpty()) " " else rest.trimEnd() + " "
+        return "$prefix[$toggled]$normalizedRest"
+    }
+    return "- [ ] $line"
+}
+
 fun ExtendedEditText.toggleCheckmarkCurrentLine() {
-    var line = text?.lines()?.get(currentLineIndex) ?: return
+    val line = text?.lines()?.get(currentLineIndex) ?: return
     val lineStart = currentLineStartPos
     val oldLength = line.length
+    val updated = toggleMarkdownCheckLine(line)
 
-    line = when {
-        line.matches(Regex("[-+*] *\\[ ] +.*")) -> {
-            line.replaceFirst("[ ]", "[x]").trimEnd() + " " // There's a strange bug which causes
-            // text to be duplicated after pressing Enter
-            // .trimEnd() + " " seems to be fixing it
-        }
-
-        line.matches(Regex("[-+*] *\\[[xX]] +.*")) -> {
-            line.replaceFirst("[x]", "[ ]").trimEnd() + " "
-        }
-
-        else -> "- [ ] $line"
-    }
-
-    text?.replace(lineStart, lineStart + oldLength, line)
-    setSelection(lineStart + line.length)
+    text?.replace(lineStart, lineStart + oldLength, updated)
+    setSelection(lineStart + updated.length)
 }
 
 fun hyperlinkMarkdown(url: String, content: String): String {
