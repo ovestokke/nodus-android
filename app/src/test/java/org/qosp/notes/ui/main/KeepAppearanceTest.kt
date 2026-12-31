@@ -46,15 +46,15 @@ class KeepAppearanceTest {
         val preferences = PreferenceRepository(MemoryPreferences(), mockk(relaxed = true))
         assertEquals(ThemeMode.SYSTEM, preferences.getAll().first().themeMode)
         assertEquals(ColorScheme.NODUS, preferences.getAll().first().colorScheme)
-        assertEquals(DefaultEditorMode.EDIT, preferences.getAll().first().defaultEditorMode)
+        assertEquals(DefaultEditorMode.VIEW, preferences.getAll().first().defaultEditorMode)
         preferences.set(ColorScheme.BLUE)
-        preferences.set(DefaultEditorMode.VIEW)
+        preferences.set(DefaultEditorMode.EDIT)
         for (mode in ThemeMode.entries) {
             preferences.set(mode)
             val stored = preferences.getAll().first()
             assertEquals(mode, stored.themeMode)
             assertEquals(ColorScheme.BLUE, stored.colorScheme)
-            assertEquals(DefaultEditorMode.VIEW, stored.defaultEditorMode)
+            assertEquals(DefaultEditorMode.EDIT, stored.defaultEditorMode)
             if (mode.paletteStyle != null) assertEquals(AppCompatDelegate.MODE_NIGHT_YES, mode.mode)
         }
     }

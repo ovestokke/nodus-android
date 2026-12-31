@@ -15,13 +15,16 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class EditorFeedbackTest {
-    @Test fun localFailureAndPendingWritesNeverAppearSavedDespiteAnIdleSyncQueue() {
+    @Test fun editorSaveStatusStaysHiddenWhenHealthyAndShowsOnlyProblems() {
         val idle = NodusStatus(active = true)
-        assertEquals(R.string.nodus_editor_saving, editorSaveStatus(EditorViewModel.LocalSaveState.SAVING, false, idle))
+        assertNull(editorSaveStatus(EditorViewModel.LocalSaveState.SAVING, false, idle))
+        assertNull(editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, false, idle))
+        assertNull(editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, false, idle.copy(pending = 2)))
+        assertNull(editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, true, idle))
         assertEquals(R.string.nodus_editor_save_failed, editorSaveStatus(EditorViewModel.LocalSaveState.FAILED, false, idle))
         assertEquals(R.string.nodus_editor_waiting, editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, false, idle.copy(unknown = 1)))
         assertEquals(R.string.nodus_editor_review, editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, false, idle.copy(conflicted = 1)))
-        assertEquals(R.string.nodus_editor_local_saved, editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, true, idle))
+        assertEquals(R.string.nodus_editor_sync_paused, editorSaveStatus(EditorViewModel.LocalSaveState.SAVED, false, idle.copy(active = false)))
     }
 
     @Test fun titleNextAndEnterMoveFocusWithoutEditingRawText() {

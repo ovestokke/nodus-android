@@ -953,10 +953,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             }
         }
         combine(model.localSaveState, model.data, sync) { local, editor, remote ->
-            editor.note?.let {
-                if (it.id == 0L && model.isTransientDraft && local == EditorViewModel.LocalSaveState.SAVED) R.string.nodus_editor_empty_draft
-                else editorSaveStatus(local, !editor.nodusSelected || it.isLocalOnly, remote)
-            }
+            editor.note?.let { editorSaveStatus(local, !editor.nodusSelected || it.isLocalOnly, remote) }
         }.collect(viewLifecycleOwner) { message ->
             data.note?.takeIf { it.id == 0L }?.let { setupMenuItems(it, false) }
             binding.saveStatus.isVisible = message != null
@@ -1322,9 +1319,52 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             addTask(0)
         }
 
-        MarkdownTaskLists.attachTaskToggleTouchListener(textViewContentPreview) { taskIndex ->
-            togglePreviewMarkdownTask(taskIndex)
+        MarkdownTaskLists.attachPreviewTouchListener(
+            textView = textViewContentPreview,
+            onToggleTask = ::togglePreviewMarkdownTask,
+            onDoubleTap = { enterEditModeFromPreview(focusTitle = false) },
+        )
+        attachDoubleTapToEdit(textViewTitlePreview) { enterEditModeFromPreview(focusTitle = true) }
+        attachDoubleTapToEdit(linearLayout) { enterEditModeFromPreview(focusTitle = false) }
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun attachDoubleTapToEdit(target: View, onDoubleTap: () -> Unit) {
+        var doubleTapped = false
+        val detector = android.view.GestureDetector(
+            target.context,
+            object : android.view.GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+                    if (model.inEditMode || isNoteDeleted) return false
+                    doubleTapped = true
+                    ((target as? TextView)?.text as? android.text.Spannable)?.let(android.text.Selection::removeSelection)
+                    onDoubleTap()
+                    return true
+                }
+            },
+        )
+        target.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            if (doubleTapped) {
+                if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                    doubleTapped = false
+                }
+                true
+            } else {
+                false
+            }
         }
+    }
+
+    private fun enterEditModeFromPreview(focusTitle: Boolean) {
+        if (model.inEditMode || isNoteDeleted) return
+        updateEditMode(true)
+        if (focusTitle) {
+            binding.editTextTitle.requestFocusAndKeyboard()
+        } else {
+            requestFocusForFields(forceFocus = true)
+        }
+        data.note?.let { setupMenuItems(it, it.reminders.isNotEmpty()) }
     }
 
     private fun samePreviewInput(previous: Note?, note: Note): Boolean = previous != null &&

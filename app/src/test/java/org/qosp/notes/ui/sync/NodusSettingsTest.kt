@@ -230,7 +230,7 @@ class NodusSettingsTest {
         val model=NodusSettingsViewModel(controller)
 
         model.sync()
-        assertEquals(R.string.nodus_sync_done,withTimeout(5000){model.state.first{!it.busy && it.message!=null}}.message)
+        assertNull(withTimeout(5000){model.state.first{!it.busy}}.message)
 
         model.sync()
         assertEquals(R.string.nodus_sync_wifi_only,withTimeout(5000){model.state.first{!it.busy && it.message==R.string.nodus_sync_wifi_only}}.message)

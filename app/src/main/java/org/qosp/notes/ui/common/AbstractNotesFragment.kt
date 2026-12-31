@@ -331,18 +331,12 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
         setSelectionModeUI(selectedIds.size)
     }
 
-    internal override fun showNoteActionPending(action: String) {
-        val message = when (action) {
-            "archive" -> R.string.nodus_action_archiving
-            "unarchive" -> R.string.nodus_action_unarchiving
-            "trash" -> R.string.nodus_action_trashing
-            "restore" -> R.string.nodus_action_restoring
-            else -> return
-        }
-        onMessageAvailable(getString(message))
-    }
+    internal override fun showNoteActionPending(action: String) = Unit
 
     internal override fun showNoteActionResult(message: String, action: String, result: ActivityViewModel.NoteLifecycleResult) {
+        val isNavigationAction = action in setOf("archive", "unarchive", "trash", "restore")
+        val hasProblem = result.committedIds.isEmpty() || result.failures.isNotEmpty() || result.reminderFailures.isNotEmpty()
+        if (!isNavigationAction && !hasProblem) return
         onMessageAvailable(message)
         if (result.committedIds.isEmpty()) return
         val destination = when {

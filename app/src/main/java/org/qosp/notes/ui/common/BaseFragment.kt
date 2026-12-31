@@ -61,7 +61,8 @@ open class BaseFragment(@LayoutRes resId: Int) : Fragment(resId) {
     internal open fun showNoteActionPending(action: String) = Unit
 
     internal open fun showNoteActionResult(message: String, action: String, result: ActivityViewModel.NoteLifecycleResult) {
-        Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+        val hasProblem = result.committedIds.isEmpty() || result.failures.isNotEmpty() || result.reminderFailures.isNotEmpty()
+        if (hasProblem) Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
     }
 
     protected fun sendMessage(message: String) {

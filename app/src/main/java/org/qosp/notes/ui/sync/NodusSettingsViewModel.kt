@@ -105,7 +105,7 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
                 controller.syncIfSelected(force = true)
                 val status = controller.status()
                 val msg = when {
-                    status.synchronized -> R.string.nodus_sync_done
+                    status.synchronized -> null
                     "network_policy" in status.issues -> R.string.nodus_sync_wifi_only
                     status.conflicted > 0 -> R.string.nodus_sync_has_conflicts
                     status.blocked > 0 || status.unknown > 0 || status.pending > 0 -> R.string.nodus_sync_incomplete

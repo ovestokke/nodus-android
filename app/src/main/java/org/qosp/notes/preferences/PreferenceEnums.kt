@@ -151,8 +151,8 @@ enum class MoveCheckedItems(
 enum class DefaultEditorMode(
     override val nameResource: Int
 ) : HasNameResource, EnumPreference by key("default_editor_mode") {
-    VIEW(R.string.preferences_default_editor_mode_view),
-    EDIT(R.string.preferences_default_editor_mode_edit) { override val isDefault = true }
+    VIEW(R.string.preferences_default_editor_mode_view) { override val isDefault = true },
+    EDIT(R.string.preferences_default_editor_mode_edit),
 }
 
 enum class CloudService(override val nameResource: Int) : HasNameResource, EnumPreference by key("cloud_service") {

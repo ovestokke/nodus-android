@@ -1,10 +1,13 @@
 package org.qosp.notes.ui.editor.markdown
 
 import android.annotation.SuppressLint
+import android.text.Selection
+import android.text.Spannable
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.CharacterStyle
 import android.text.style.ClickableSpan
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.SoundEffectConstants
 import android.view.ViewConfiguration
@@ -204,16 +207,41 @@ internal object MarkdownTaskLists {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun attachTaskToggleTouchListener(textView: TextView, onToggle: (Int) -> Unit) {
+    fun attachPreviewTouchListener(
+        textView: TextView,
+        onToggleTask: (Int) -> Unit,
+        onDoubleTap: () -> Unit,
+    ) {
         val touchSlop = ViewConfiguration.get(textView.context).scaledTouchSlop.toFloat()
         val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
         var downX = 0f
         var downY = 0f
         var downTime = 0L
         var moved = false
+        var doubleTapTriggered = false
+
+        val gestureDetector = GestureDetector(
+            textView.context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    if (findTappedTaskIndex(textView, e.x, e.y) != null) return false
+                    doubleTapTriggered = true
+                    (textView.text as? Spannable)?.let(Selection::removeSelection)
+                    onDoubleTap()
+                    return true
+                }
+            },
+        )
 
         textView.setOnTouchListener { view, event ->
             val tv = view as TextView
+            gestureDetector.onTouchEvent(event)
+            if (doubleTapTriggered) {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    doubleTapTriggered = false
+                }
+                return@setOnTouchListener true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x
@@ -235,7 +263,7 @@ internal object MarkdownTaskLists {
                     if (!isQuickTap || tv.hasSelection()) return@setOnTouchListener false
                     val taskIndex = findTappedTaskIndex(tv, event.x, event.y) ?: return@setOnTouchListener false
                     tv.playSoundEffect(SoundEffectConstants.CLICK)
-                    onToggle(taskIndex)
+                    onToggleTask(taskIndex)
                     true
                 }
 

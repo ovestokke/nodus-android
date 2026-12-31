@@ -352,7 +352,11 @@ internal fun BaseFragment.showMoveToNotebookDialog(vararg notes: Note, onMoved: 
             { if (current() && dialog.isShowing) onMoved(it) },
             { if (current() && dialog.isShowing) dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = state.canConfirm },
             canPresent = { current() && dialog.isShowing },
-            presented = { result,count -> Toast.makeText(requireContext(),noteNotebookMoveResultMessage(resources,result,count),Toast.LENGTH_LONG).show() },
+            presented = { result,count ->
+                if (result.committedIds.isEmpty() || result.failures.isNotEmpty()) {
+                    Toast.makeText(requireContext(),noteNotebookMoveResultMessage(resources,result,count),Toast.LENGTH_LONG).show()
+                }
+            },
             interruptedPresentation = { Toast.makeText(requireContext(),R.string.nodus_lifecycle_interrupted,Toast.LENGTH_LONG).show() })
         dialog = BaseDialog.build(requireContext()) {
             setSingleChoiceItems(names,initial ?: -1) { _, which -> state.choose(which) }
