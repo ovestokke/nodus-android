@@ -218,4 +218,24 @@ class NodusSettingsTest {
         assertEquals(ListenableWorker.Result.success(),periodic.doWork())
         coVerify(exactly=1){repository.syncNotes()}
     }
+
+    @Test fun manualSyncReportsClearOutcomeMessage():Unit=runBlocking {
+        val controller=mockk<NodusController>()
+        coEvery{controller.syncIfSelected(true)} returns org.qosp.notes.data.sync.core.Success
+        coEvery{controller.status()} returnsMany listOf(
+            NodusStatus(active=true),
+            NodusStatus(active=true,blocked=1,issues=listOf("network_policy")),
+            NodusStatus(active=true,pending=3,pendingSummary="local edits=3"),
+        )
+        val model=NodusSettingsViewModel(controller)
+
+        model.sync()
+        assertEquals(R.string.nodus_sync_done,withTimeout(5000){model.state.first{!it.busy && it.message!=null}}.message)
+
+        model.sync()
+        assertEquals(R.string.nodus_sync_wifi_only,withTimeout(5000){model.state.first{!it.busy && it.message==R.string.nodus_sync_wifi_only}}.message)
+
+        model.sync()
+        assertEquals(R.string.nodus_sync_incomplete,withTimeout(5000){model.state.first{!it.busy && it.message==R.string.nodus_sync_incomplete}}.message)
+    }
 }

@@ -19,8 +19,23 @@ import org.qosp.notes.data.sync.nodus.storage.*
 import org.qosp.notes.preferences.CloudService
 import org.qosp.notes.preferences.PreferenceRepository
 
-data class NodusStatus(val connectionId:String?=null,val origin:String="",val tokenSaved:Boolean=false,val pairingPending:Boolean=false,val pairingCancelable:Boolean=false,val active:Boolean=false,
-    val pending:Int=0,val conflicted:Int=0,val blocked:Int=0,val unknown:Int=0,val issues:List<String> = emptyList(),val conflictsLoading:Boolean=false) {
+data class NodusStatus(
+    val connectionId:String?=null,
+    val origin:String="",
+    val tokenSaved:Boolean=false,
+    val pairingPending:Boolean=false,
+    val pairingCancelable:Boolean=false,
+    val active:Boolean=false,
+    val pending:Int=0,
+    val conflicted:Int=0,
+    val blocked:Int=0,
+    val unknown:Int=0,
+    val issues:List<String> = emptyList(),
+    val conflictsLoading:Boolean=false,
+    val retryAtMillis:Long?=null,
+    val pendingSummary:String="",
+    val recentLog:List<String> = emptyList(),
+) {
     val synchronized:Boolean get()=active && pending==0 && conflicted==0 && blocked==0 && unknown==0
 }
 data class NodusConnectionView(val id:String,val origin:String,val realmId:String?)
@@ -48,6 +63,17 @@ class NodusController internal constructor(private val db:AppDatabase,private va
     private val lifecycle get()=bridge.lifecycle
     private val openEditors = java.util.concurrent.atomic.AtomicInteger(0)
     private val deferredSyncPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val syncLog = ArrayDeque<String>()
+
+    private fun logSync(trigger: String, detail: String) {
+        val stamp = java.time.LocalTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
+        synchronized(syncLog) {
+            if (syncLog.size >= 25) syncLog.removeFirst()
+            syncLog.addLast("$stamp  $trigger: $detail")
+        }
+    }
+
+    fun recentSyncLog(): List<String> = synchronized(syncLog) { syncLog.toList().asReversed() }
 
     fun onEditorStarted() { openEditors.incrementAndGet() }
 
@@ -241,12 +267,30 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         val active=bridge.active()!=null
         val changesCursor=dao.cursor(id,"v2",NodusStream.CHANGES)
         val conflictsLoading=dao.cursor(id,"v2",NodusStream.CONFLICTS)?.until!=null
-        val pending=alarmBacklog+(if(changesCursor==null || changesCursor.until!=null)1 else 0)+(if(conflictsLoading)1 else 0)+dao.projectionBacklog(id)+dao.nonRetiredOperationCount(id)+dao.unpreparedIntentCount(id)+dao.pendingCaptureCount(id)+dao.pendingAttachmentCount(id)
+        val projectionBacklog=dao.projectionBacklog(id)
+        val nonRetiredOperations=dao.nonRetiredOperationCount(id)
+        val unpreparedIntents=dao.unpreparedIntentCount(id)
+        val pendingCaptures=dao.pendingCaptureCount(id)
+        val pendingAttachments=dao.pendingAttachmentCount(id)
+        val changesPending=if(changesCursor==null || changesCursor.until!=null) 1 else 0
+        val pending=alarmBacklog+changesPending+(if(conflictsLoading)1 else 0)+projectionBacklog+nonRetiredOperations+unpreparedIntents+pendingCaptures+pendingAttachments
+        val pendingParts=buildList {
+            if(pendingCaptures>0) add("local edits=$pendingCaptures")
+            if(unpreparedIntents>0) add("queued=$unpreparedIntents")
+            if(nonRetiredOperations>0) add("in-flight=$nonRetiredOperations")
+            if(projectionBacklog>0) add("applying=$projectionBacklog")
+            if(pendingAttachments>0) add("attachments=$pendingAttachments")
+            if(changesPending>0) add("pulling changes")
+            if(conflictsLoading) add("loading conflicts")
+            if(alarmBacklog>0) add("reminders=$alarmBacklog")
+        }.joinToString(", ")
         val conflicted=dao.activeConflictCount(id)
         val blocked=(if(state.lastError!=null)1 else 0)+dao.blockedCaptureCount(id)+dao.errorAttachmentCount(id)+dao.errorBlobCount(id)+dao.retainedConflictDraftCount(id)
         val unknown=dao.unknownOperationCount(id)
+        val retryAt=state.retryAtMillis?.takeIf { it>System.currentTimeMillis() }
         return NodusStatus(id,state.origin.orEmpty(),config!=null && config.credentialEpoch==state.credentialEpoch && config.deviceId==state.installationDeviceId && config.origin.toString()==state.origin,pairingPending,pairingCancelable,active,
-            pending,conflicted,blocked,unknown,issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList(),conflictsLoading)
+            pending,conflicted,blocked,unknown,issues+if(!active)listOf("inactive_or_reconnect_required") else emptyList(),conflictsLoading,
+            retryAtMillis=retryAt,pendingSummary=pendingParts,recentLog=recentSyncLog())
     }
     private fun engine(id:String)=NodusCoordinator(db,id,{credentials.configuration()},http,bytes)
     suspend fun refreshConflicts():List<NodusConflictView> {
@@ -544,22 +588,35 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         }
         return service.run(includeConflicts=true,ignoreRetryBackoff=ignoreRetryBackoff)
     }
-    internal suspend fun drainUntilSettled(force:Boolean=false,maxPasses:Int=20):NodusExecution {
+    internal suspend fun drainUntilSettled(force:Boolean=false,maxPasses:Int=20,trigger:String=if(force) "Sync now" else "Auto sync"):NodusExecution {
         var result=execute(ignoreRetryBackoff=force)
         var passes=1
+        var totalSent=result.completedRequests
+        var pulledAny=result.pulledChanges
         while(passes<maxPasses && result.pending && result.retryAtMillis==null && (result.madeProgress || !result.queueScanComplete)) {
             result=execute(ignoreRetryBackoff=false)
             passes++
+            totalSent+=result.completedRequests
+            if(result.pulledChanges) pulledAny=true
         }
+        val summary=buildList {
+            if(totalSent>0) add("sent $totalSent")
+            if(pulledAny) add("pulled updates")
+            if(result.blocked.isNotEmpty()) add("issues: ${result.blocked.distinct().take(3).joinToString(", ")}")
+            if(result.retryAtMillis!=null) add("retry scheduled")
+            if(result.pending && result.blocked.isEmpty() && result.retryAtMillis==null) add("more pending")
+            if(isEmpty()) add("up to date")
+        }.joinToString(" | ")
+        logSync(trigger, if(passes>1) "$summary ($passes passes)" else summary)
         return result
     }
     suspend fun syncIfSelected():BaseResult? = syncIfSelected(force=false)
     suspend fun syncIfSelected(force:Boolean):BaseResult? {
         if(!selected()) return null
-        val result=drainUntilSettled(force=force)
+        val result=drainUntilSettled(force=force,trigger=if(force) "Sync now" else "Sync")
         if(result.pending || result.retryAtMillis!=null) schedule()
         val state=status()
         return if(!result.pending && result.blocked.isEmpty() && state.synchronized) Success else GenericError("Nodus: pending, blocked or inactive; see synchronization settings")
     }
-    suspend fun workerIfSelected():ListenableWorker.Result? = if(selected()) drainUntilSettled(force=false).workerResult() else null
+    suspend fun workerIfSelected():ListenableWorker.Result? = if(selected()) drainUntilSettled(force=false,trigger="Background").workerResult() else null
 }

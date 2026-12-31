@@ -97,7 +97,29 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     fun cancelPairing()=action(R.string.nodus_pairing_cancelled,true) {controller.cancelPairing()}
     fun activate()=action {controller.activate(true)}
     fun disconnect(clear:Boolean)=action {controller.disconnect(clear)}
-    fun sync()=action {controller.syncIfSelected(force=true)}
+    fun sync() {
+        if (mutable.value.busy) return
+        mutable.value = mutable.value.copy(busy = true, pairingBusy = false, message = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                controller.syncIfSelected(force = true)
+                val status = controller.status()
+                val msg = when {
+                    status.synchronized -> R.string.nodus_sync_done
+                    "network_policy" in status.issues -> R.string.nodus_sync_wifi_only
+                    status.conflicted > 0 -> R.string.nodus_sync_has_conflicts
+                    status.blocked > 0 || status.unknown > 0 || status.pending > 0 -> R.string.nodus_sync_incomplete
+                    else -> null
+                }
+                mutable.update { it.copy(status = status, busy = false, pairingBusy = false, message = msg) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                val status = try { controller.status() } catch (_: Exception) { NodusStatus(issues = listOf("status_unavailable")) }
+                mutable.update { it.copy(status = status, busy = false, pairingBusy = false, message = actionMessage(error)) }
+            }
+        }
+    }
     fun conflicts() {
         observeLocalReview(withList=true)
         if (mutable.value.refreshing) return

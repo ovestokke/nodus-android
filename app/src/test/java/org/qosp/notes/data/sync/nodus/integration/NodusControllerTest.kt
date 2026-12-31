@@ -802,7 +802,10 @@ class NodusControllerTest {
         // Manual Sync now clears backoff and drains tag, notebook, note, and projection in a single call.
         assertEquals(org.qosp.notes.data.sync.core.Success,controller.syncIfSelected(force=true))
         assertNull(dao.integration()!!.retryAtMillis)
-        assertTrue(controller.status().synchronized)
+        val finalStatus=controller.status()
+        assertTrue(finalStatus.synchronized)
+        assertTrue(finalStatus.recentLog.any { it.contains("Sync now") && it.contains("sent") })
+        assertEquals("",finalStatus.pendingSummary)
         assertEquals(1,server.notes.size)
         assertEquals(1,server.tags.size)
         assertEquals(1,server.books.size)

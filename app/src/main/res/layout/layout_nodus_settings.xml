@@ -92,6 +92,17 @@
         android:visibility="gone" />
 
     <TextView
+        android:id="@+id/sync_details"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:lineSpacingExtra="2dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textIsSelectable="true"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/message"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -116,6 +127,16 @@
         android:layout_height="wrap_content"
         android:letterSpacing="0"
         android:text="@string/nodus_sync"
+        android:textAllCaps="false"
+        android:visibility="gone" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/sync_log"
+        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:letterSpacing="0"
+        android:text="@string/nodus_sync_log"
         android:textAllCaps="false"
         android:visibility="gone" />
 

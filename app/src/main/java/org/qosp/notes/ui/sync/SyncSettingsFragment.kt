@@ -1,11 +1,15 @@
 package org.qosp.notes.ui.sync
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.View
+import android.widget.Toast
 import androidx.appcompat.widget.Toolbar
+import androidx.core.content.getSystemService
 import androidx.navigation.fragment.findNavController
 import org.qosp.notes.ui.utils.navigateSafely
 import androidx.core.net.toUri
@@ -149,6 +153,7 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
         cancelPairing.setOnClickListener { confirm(R.string.nodus_cancel_pairing_warning){nodus.cancelPairing()} }
         activate.setOnClickListener { confirm(R.string.nodus_activate_warning){nodus.activate()} }
         sync.setOnClickListener { nodus.sync() }
+        syncLog.setOnClickListener { showSyncDiagnosticsDialog(nodus.state.value.status) }
         conflicts.setOnClickListener { findNavController().navigateSafely(R.id.fragment_nodus_conflicts) }
         nodus.state.collect(viewLifecycleOwner) { state ->
             val current=state.status
@@ -190,9 +195,13 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
                 current.pending>0 -> getString(R.string.nodus_sync_waiting,current.pending)
                 else -> getString(R.string.nodus_sync_ready)
             }
+            val detailsText = formatSyncDetails(current)
+            syncDetails.text = detailsText
+            syncDetails.show(showSync && detailsText.isNotEmpty())
             conflicts.show(current.conflicted>0)
             conflicts.text=getString(R.string.nodus_conflicts_count,current.conflicted)
             sync.show(current.active)
+            syncLog.show(showSync)
             activate.show(current.connectionId!=null && current.tokenSaved && !current.active)
 
             val showConnection=current.connectionId!=null || current.tokenSaved
@@ -234,6 +243,46 @@ class SyncSettingsFragment : BaseFragment(R.layout.fragment_sync_settings) {
             }
         }
         nodus.observeLocalReview()
+    }
+
+    private fun formatSyncDetails(status: org.qosp.notes.data.sync.nodus.integration.NodusStatus): String {
+        if (status.synchronized) return ""
+        return buildList {
+            if (status.pendingSummary.isNotEmpty()) add("Pending: ${status.pendingSummary}")
+            if (status.issues.isNotEmpty()) add("Issues: ${status.issues.joinToString(", ")}")
+            status.retryAtMillis?.let { retryAt ->
+                val seconds = ((retryAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+                add("Next automatic retry in ${seconds}s (tap Sync now to retry immediately)")
+            }
+        }.joinToString("\n")
+    }
+
+    private fun showSyncDiagnosticsDialog(status: org.qosp.notes.data.sync.nodus.integration.NodusStatus) {
+        val report = buildString {
+            appendLine("Active: ${status.active}")
+            appendLine("Origin: ${status.origin.ifEmpty { "(none)" }}")
+            appendLine("Pending: ${status.pending}${status.pendingSummary.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()}")
+            appendLine("Blocked: ${status.blocked}, Unknown: ${status.unknown}, Conflicts: ${status.conflicted}")
+            if (status.issues.isNotEmpty()) appendLine("Issues: ${status.issues.joinToString(", ")}")
+            status.retryAtMillis?.let { retryAt ->
+                val seconds = ((retryAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                appendLine("Retry backoff: ${seconds}s remaining")
+            }
+            appendLine()
+            appendLine("Recent sync runs:")
+            if (status.recentLog.isEmpty()) appendLine(getString(R.string.nodus_sync_log_empty))
+            else status.recentLog.forEach(::appendLine)
+        }.trim()
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.nodus_sync_log_title)
+            .setMessage(report)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.nodus_sync_log_copy) { _, _ ->
+                requireContext().getSystemService<ClipboardManager>()?.setPrimaryClip(ClipData.newPlainText("Nodus sync log", report))
+                Toast.makeText(requireContext(), R.string.nodus_sync_log_copied, Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun setupLocalLocationListener() = binding.settingStorageLocation.setOnClickListener {

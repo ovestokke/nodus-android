@@ -33,6 +33,15 @@
     <string name="nodus_sync_blocked">%1$d changes could not be synchronized.</string>
     <string name="nodus_sync_unknown">The result of %1$d changes could not be confirmed.</string>
     <string name="nodus_sync_ready">Connected. Synchronization has not completed yet.</string>
+    <string name="nodus_sync_done">Synchronized.</string>
+    <string name="nodus_sync_wifi_only">Sync is blocked on mobile data because Sync mode is set to Wi-Fi only.</string>
+    <string name="nodus_sync_has_conflicts">Some changes have conflicts. Open Review conflicts to resolve them.</string>
+    <string name="nodus_sync_incomplete">Sync could not finish everything. See details or Sync log below.</string>
+    <string name="nodus_sync_log">Sync log</string>
+    <string name="nodus_sync_log_title">Sync diagnostics</string>
+    <string name="nodus_sync_log_empty">No sync runs recorded in this session yet.</string>
+    <string name="nodus_sync_log_copy">Copy</string>
+    <string name="nodus_sync_log_copied">Sync log copied</string>
     <string name="nodus_busy">Working…</string>
     <string name="nodus_paired">Device paired securely. Synchronization remains inactive until you confirm activation.</string>
     <string name="nodus_pairing_cancelled">Pending pairing cancelled. If its earlier outcome was unknown, revoke any unexpected device from Nodus web before creating another code.</string>
