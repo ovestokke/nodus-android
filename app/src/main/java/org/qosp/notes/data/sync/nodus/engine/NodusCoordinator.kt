@@ -183,7 +183,8 @@ internal class NodusCoordinator(
      * same examined-row budget. End-of-stream wraps only via the returned zero continuation.
      */
     suspend fun drain(maxOperations: Int = 20, maxExaminedRows: Int = 200,
-        continuation: NodusQueueContinuation = NodusQueueContinuation()
+        continuation: NodusQueueContinuation = NodusQueueContinuation(),
+        ignoreRetryBackoff: Boolean = false
     ): NodusSyncProgress = mutex.withLock {
         require(maxOperations in 1..100 && maxExaminedRows in 2..2000)
         var intentRow = continuation.intentRowId
@@ -199,7 +200,9 @@ internal class NodusCoordinator(
             retryAtMillis = retryAt, queueContinuation = if (intentEnd && operationEnd) NodusQueueContinuation(retryAtMillis = retryAt)
                 else NodusQueueContinuation(intentRow, operationRow, retryAt, intentEnd, operationEnd),
             examinedRows = examined, queueScanComplete = intentEnd && operationEnd)
-        continuation.retryAtMillis?.let { if (now() < it) return@withLock progress(retryAt = it) }
+        if (!ignoreRetryBackoff) {
+            continuation.retryAtMillis?.let { if (now() < it) return@withLock progress(retryAt = it) }
+        }
         val initial = checkedConfiguration()
         if (initial == null) {
             while (examined < maxExaminedRows) {
@@ -262,7 +265,7 @@ internal class NodusCoordinator(
             val code = dao.latestEvidence(connectionId, operation.operationId)?.errorCode
             if (code?.startsWith("manual:") == true) { blocks += "${operation.operationId}:$code"; continue }
             val retryAt = code?.takeIf { it.startsWith("retry_at:") }?.removePrefix("retry_at:")?.substringBefore(':')?.toLongOrNull()
-            if (retryAt != null && now() < retryAt) {
+            if (!ignoreRetryBackoff && retryAt != null && now() < retryAt) {
                 // Timed deferral must resume AT this candidate, not skip it after the deadline.
                 if (code.endsWith(":recovery_required")) blocks += "recovery_required"
                 operationRow = beforeOperationRow

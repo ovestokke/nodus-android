@@ -48,13 +48,12 @@ object RepositoryModule {
             lateinit var controller: NodusController
             controller = NodusController(get(),get(),get(),get(),get(),NodusHttpEngineTransport(),NodusHttpPairingTransport(),get(),
                 networkAllowed={get<ConnectionManager>().isConnectionAvailable(get<PreferenceRepository>().get<SyncMode>().first(),CloudService.NODUS)},
-                schedule={ enqueue(androidx.work.ExistingWorkPolicy.KEEP) },
+                schedule={ enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE) },
                 scheduleResolution={
-                    enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, expedited=true)
                     syncScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching {
-                            val result = controller.execute()
-                            if (result.pending || result.retryAtMillis != null) enqueue(androidx.work.ExistingWorkPolicy.KEEP)
+                        val result = runCatching { controller.drainUntilSettled(force = false) }.getOrNull()
+                        if (result == null || result.pending || result.retryAtMillis != null) {
+                            enqueue(androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, expedited = true)
                         }
                     }
                 })

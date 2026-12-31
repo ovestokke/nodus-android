@@ -70,6 +70,7 @@ interface NoteRepository {
     suspend fun permanentlyDeleteNotesInBin()
 
     suspend fun syncNotes(): BaseResult
+    suspend fun syncNotes(force: Boolean): BaseResult = syncNotes()
     fun getById(noteId: Long): Flow<Note?>
     fun getDeleted(sortMethod: SortMethod = defaultOf()): Flow<List<Note>>
     fun getArchived(sortMethod: SortMethod = defaultOf()): Flow<List<Note>>

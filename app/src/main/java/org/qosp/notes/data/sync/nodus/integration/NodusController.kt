@@ -519,21 +519,31 @@ class NodusController internal constructor(private val db:AppDatabase,private va
         }
         scheduleResolution()
     }
-    internal suspend fun execute():NodusExecution {
+    internal suspend fun execute():NodusExecution = execute(ignoreRetryBackoff=false)
+    private suspend fun execute(ignoreRetryBackoff:Boolean):NodusExecution {
         if(!selected() || bridge.active()==null) return NodusExecution(false,listOf("inactive"))
         if(!networkAllowed()) {
             db.withTransaction { dao.integration()?.let { dao.putIntegration(it.copy(lastError="network_policy")) } }
             return NodusExecution(true,listOf("network_policy"))
         }
-        val result=service.run(includeConflicts=true)
+        return service.run(includeConflicts=true,ignoreRetryBackoff=ignoreRetryBackoff)
+    }
+    internal suspend fun drainUntilSettled(force:Boolean=false,maxPasses:Int=20):NodusExecution {
+        var result=execute(ignoreRetryBackoff=force)
+        var passes=1
+        while(passes<maxPasses && result.pending && result.retryAtMillis==null && (result.madeProgress || !result.queueScanComplete)) {
+            result=execute(ignoreRetryBackoff=false)
+            passes++
+        }
         return result
     }
-    suspend fun syncIfSelected():BaseResult? {
+    suspend fun syncIfSelected():BaseResult? = syncIfSelected(force=false)
+    suspend fun syncIfSelected(force:Boolean):BaseResult? {
         if(!selected()) return null
-        val result=execute()
+        val result=drainUntilSettled(force=force)
         if(result.pending || result.retryAtMillis!=null) schedule()
         val state=status()
         return if(!result.pending && result.blocked.isEmpty() && state.synchronized) Success else GenericError("Nodus: pending, blocked or inactive; see synchronization settings")
     }
-    suspend fun workerIfSelected():ListenableWorker.Result? = if(selected()) execute().workerResult() else null
+    suspend fun workerIfSelected():ListenableWorker.Result? = if(selected()) drainUntilSettled(force=false).workerResult() else null
 }

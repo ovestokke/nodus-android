@@ -65,8 +65,10 @@ class NoteRepositoryImpl(
         idMappingDao.setNotesToBeDeleted(*n.map { it.id }.toLongArray())
     }
 
-    override suspend fun syncNotes(): BaseResult {
-        nodusController?.syncIfSelected()?.let { return it }
+    override suspend fun syncNotes(): BaseResult = syncNotes(force = false)
+
+    override suspend fun syncNotes(force: Boolean): BaseResult {
+        nodusController?.syncIfSelected(force = force)?.let { return it }
         Log.d(tag, "syncNotes: Starting synchronization")
 
         val syncProvider = backendProvider.syncProvider.value

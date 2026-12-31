@@ -97,7 +97,7 @@ class NodusSettingsViewModel(private val controller:NodusController):ViewModel()
     fun cancelPairing()=action(R.string.nodus_pairing_cancelled,true) {controller.cancelPairing()}
     fun activate()=action {controller.activate(true)}
     fun disconnect(clear:Boolean)=action {controller.disconnect(clear)}
-    fun sync()=action {controller.syncIfSelected()}
+    fun sync()=action {controller.syncIfSelected(force=true)}
     fun conflicts() {
         observeLocalReview(withList=true)
         if (mutable.value.refreshing) return

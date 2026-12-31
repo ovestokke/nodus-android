@@ -72,7 +72,7 @@ class ActivityViewModel(
 
     suspend fun isNodusSelected() = preferenceRepository.get<org.qosp.notes.preferences.CloudService>().first() == org.qosp.notes.preferences.CloudService.NODUS
 
-    fun syncAsync(): Deferred<BaseResult> = syncScope.async { noteRepository.syncNotes() }
+    fun syncAsync(force: Boolean = false): Deferred<BaseResult> = syncScope.async { noteRepository.syncNotes(force) }
 
     fun discardEmptyNotesAsync() = viewModelScope.async(Dispatchers.IO) { noteRepository.discardEmptyNotes() }
 

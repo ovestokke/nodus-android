@@ -16,7 +16,15 @@ import java.io.InputStream
 
 internal fun interface NodusReminderReconciliation { suspend fun reconcile() }
 
-internal data class NodusExecution(val pending: Boolean, val blocked: List<String> = emptyList(), val retryAtMillis: Long? = null) {
+internal data class NodusExecution(
+    val pending: Boolean,
+    val blocked: List<String> = emptyList(),
+    val retryAtMillis: Long? = null,
+    val madeProgress: Boolean = false,
+    val queueScanComplete: Boolean = true,
+    val completedRequests: Int = 0,
+    val pulledChanges: Boolean = false,
+) {
     fun workerResult(): ListenableWorker.Result = if(pending || retryAtMillis!=null) ListenableWorker.Result.retry() else ListenableWorker.Result.success()
 }
 
@@ -26,7 +34,7 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
     private val json: NodusEngineTransport, private val binary: NodusBinaryTransport,
     private val openSource: (String) -> InputStream, private val reconcileReminders:NodusReminderReconciliation = NodusReminderReconciliation {}, private val now: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun run(maxOperations: Int = 20, maxExamined: Int = 100, includeConflicts: Boolean = false): NodusExecution = locks.getOrPut(db.openHelper.databaseName ?: "memory") { Mutex() }.withLock {
+    suspend fun run(maxOperations: Int = 20, maxExamined: Int = 100, includeConflicts: Boolean = false, ignoreRetryBackoff: Boolean = false): NodusExecution = locks.getOrPut(db.openHelper.databaseName ?: "memory") { Mutex() }.withLock {
         try { reconcileReminders.reconcile() }
         catch(cancel:CancellationException) { throw cancel }
         catch(e:Exception) {
@@ -36,7 +44,9 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
         }
         var state=bridge.active() ?: return@withLock NodusExecution(false,listOf("inactive"))
         val connectionId=requireNotNull(state.activeConnectionId)
-        state.retryAtMillis?.takeIf { now()<it }?.let { return@withLock NodusExecution(true,retryAtMillis=it) }
+        if (!ignoreRetryBackoff) {
+            state.retryAtMillis?.takeIf { now()<it }?.let { return@withLock NodusExecution(true,retryAtMillis=it) }
+        }
         suspend fun authorize(config: NodusConfiguration) {
             check(!db.inTransaction()) { "Network inside local transaction" }
             val active=bridge.active()
@@ -72,7 +82,12 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
             }
         }
         try {
+            if (ignoreRetryBackoff && state.retryAtMillis != null) {
+                persist(state.copy(retryAtMillis = null))
+            }
+            val hadPendingCaptures = db.nodusDao.pendingCaptures(connectionId, 1).isNotEmpty()
             val moreTerminalPrune = NodusCaptureCompiler(db,bridge,transfers).compile()
+            var attachmentProgress = false
             val candidates=db.nodusDao.attachmentTransfers(connectionId).filter { "${it.noteId}:${it.attachmentId}" > state.attachmentAfter }.take(20)
             for(ref in candidates) {
                 val blob=db.nodusDao.blob(connectionId,ref.blobId)
@@ -83,23 +98,26 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
                     val original=Attachment(Attachment.Type.valueOf(draft.kind.name),requireNotNull(ref.sourceUri),
                         (draft.description as? WireField.Present)?.value ?: "",(draft.fileName as? WireField.Present)?.value ?: "",map.localKey)
                     transfers.capture(root.mappingId,map.localKey,original,"application/octet-stream") { openSource(original.path) }
+                    attachmentProgress = true
                 }
                 if(ref.draftBody!=null && ref.state!=NodusReadiness.AVAILABLE) {
                     val result=transfers.advance(ref.noteId,ref.attachmentId)
+                    if (result.ready) attachmentProgress = true
                     result.blocked?.let { blocks+="${ref.attachmentId}:$it" }
-                    result.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)); return@withLock NodusExecution(true,blocks,deadline) }
+                    result.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)); return@withLock NodusExecution(true,blocks,deadline,madeProgress=attachmentProgress) }
                 } else if(ref.draftBody==null && ref.state!=NodusReadiness.AVAILABLE) {
                     val result=transfers.download(ref.blobId)
+                    if (result.ready) attachmentProgress = true
                     result.blocked?.let { blocks+="${ref.attachmentId}:$it" }
-                    result.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)); return@withLock NodusExecution(true,blocks,deadline) }
+                    result.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)); return@withLock NodusExecution(true,blocks,deadline,madeProgress=attachmentProgress) }
                 }
                 persist(state.copy(attachmentAfter="${ref.noteId}:${ref.attachmentId}",retryAtMillis=null))
             }
             if(candidates.size<20) persist(state.copy(attachmentAfter=""))
-            val drained=engine.drain(maxOperations,maxExamined,NodusQueueContinuation(state.intentRow,state.operationRow,state.retryAtMillis,state.intentEnded,state.operationEnded))
+            val drained=engine.drain(maxOperations,maxExamined,NodusQueueContinuation(state.intentRow,state.operationRow,state.retryAtMillis,state.intentEnded,state.operationEnded),ignoreRetryBackoff=ignoreRetryBackoff)
             drained.queueContinuation?.let { continuation -> persist(state.copy(intentRow=continuation.intentRowId,operationRow=continuation.operationRowId,intentEnded=continuation.intentStreamEnded,operationEnded=continuation.operationStreamEnded,retryAtMillis=continuation.retryAtMillis)) }
             blocks+=drained.blocked
-            if(drained.retryAtMillis!=null) return@withLock NodusExecution(true,blocks,drained.retryAtMillis)
+            if(drained.retryAtMillis!=null) return@withLock NodusExecution(true,blocks,drained.retryAtMillis,madeProgress=hadPendingCaptures || attachmentProgress || drained.completedRequests>0,queueScanComplete=drained.queueScanComplete,completedRequests=drained.completedRequests)
             val conflicts=if(includeConflicts) engine.discoverConflicts(
                 refresh=db.nodusDao.cursor(connectionId,"v2",NodusStream.CONFLICTS)?.until==null,maxPages=1,settleSatisfiedProposals=true) else null
             conflicts?.let { blocks+=it.blocked;it.retryAtMillis?.let { deadline -> persist(state.copy(retryAtMillis=deadline)) } }
@@ -121,7 +139,9 @@ internal class NodusSyncService(private val db: AppDatabase, private val bridge:
                     db.nodusDao.integration()?.let { db.nodusDao.putIntegration(it.copy(credentialEpoch=null,lastError="realm_changed_fresh_connection_required")) }
                 }
             }
-            NodusExecution(drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || moreTerminalPrune || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty(),blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis)
+            val pending=drained.completedRequests>0 || conflicts?.hasMore==true || conflicts?.queuedSatisfiedProposal==true || resumedByPull || (drained.hasMore && !drained.queueScanComplete) || pull.hasMore || pull.projections?.examined==100 || candidates.size==20 || moreTerminalPrune || db.nodusDao.pendingCaptures(connectionId,1).isNotEmpty()
+            val madeProgress=hadPendingCaptures || attachmentProgress || drained.completedRequests>0 || conflicts?.queuedSatisfiedProposal==true || resumedByPull || moreTerminalPrune
+            NodusExecution(pending,blocks,conflicts?.retryAtMillis ?: pull.retryAtMillis,madeProgress=madeProgress,queueScanComplete=drained.queueScanComplete,completedRequests=drained.completedRequests,pulledChanges=resumedByPull)
         } catch(cancel: CancellationException) { throw cancel }
         catch(e: Exception) {
             Log.w(TAG, "Sync execution interrupted: connectionId=$connectionId errorCode=execution_interrupted exception=${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}")

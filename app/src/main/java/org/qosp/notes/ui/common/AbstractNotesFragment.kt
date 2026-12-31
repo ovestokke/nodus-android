@@ -255,7 +255,7 @@ abstract class AbstractNotesFragment(@LayoutRes resId: Int) : BaseFragment(resId
             viewLifecycleOwner.lifecycleScope
                 .launch {
                     activityModel
-                        .syncAsync()
+                        .syncAsync(force = true)
                         .await()
                         .showToastOnCriticalError()
                     swipeRefreshLayout.isRefreshing = false

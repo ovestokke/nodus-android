@@ -785,6 +785,28 @@ class NodusControllerTest {
         assertTrue(addedIntents.single().path.contains("/items/"))
         assertFalse(addedIntents.any { it.method=="PATCH" && !it.path.contains("/items/") })
     }
+
+    @Test fun manualSyncNowBypassesRetryBackoffAndDrainsMultiStepQueueInOneCall():Unit=runBlocking {
+        roundTrip=true
+        val tag=db.tagDao.insert(Tag("shopping"))
+        val book=db.notebookDao.insert(Notebook("home"))
+        val id=db.noteDao.insert(Note(title="dinner",content="- [ ] potatoes",notebookId=book).toEntity())
+        db.noteTagDao.insert(NoteTagJoin(tag,id))
+        configure();controller.activate(true)
+        dao.putIntegration(dao.integration()!!.copy(retryAtMillis=clock+60_000))
+
+        // Background sync respects retry backoff.
+        assertEquals(androidx.work.ListenableWorker.Result.retry(),controller.workerIfSelected())
+        assertTrue(server.notes.isEmpty())
+
+        // Manual Sync now clears backoff and drains tag, notebook, note, and projection in a single call.
+        assertEquals(org.qosp.notes.data.sync.core.Success,controller.syncIfSelected(force=true))
+        assertNull(dao.integration()!!.retryAtMillis)
+        assertTrue(controller.status().synchronized)
+        assertEquals(1,server.notes.size)
+        assertEquals(1,server.tags.size)
+        assertEquals(1,server.books.size)
+    }
 }
 
 private class RoundTripServer:NodusEngineTransport,NodusBinaryTransport {
