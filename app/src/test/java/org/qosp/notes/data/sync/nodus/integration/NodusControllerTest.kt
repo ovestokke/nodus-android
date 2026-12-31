@@ -830,6 +830,20 @@ class NodusControllerTest {
         controller.onLocalChangeRecorded()
         assertEquals(2,scheduled)
     }
+
+    @Test fun pastRemindersOnLiveNotesDoNotKeepAlarmBacklogOrSyncPending():Unit=runBlocking {
+        roundTrip=true
+        val noteId=db.noteDao.insert(Note(title="past reminder note").toEntity())
+        val pastEpoch=java.time.Instant.now().epochSecond-3600
+        db.reminderDao.insert(Reminder("already fired",noteId,pastEpoch))
+        configure();controller.activate(true)
+        assertEquals(org.qosp.notes.data.sync.core.Success,controller.syncIfSelected(force=true))
+        assertEquals(0,db.reminderDao.alarmBacklog())
+        val status=controller.status()
+        assertTrue(status.synchronized)
+        assertFalse("alarm_reconciliation_pending" in status.issues)
+        assertEquals(0,status.pending)
+    }
 }
 
 private class RoundTripServer:NodusEngineTransport,NodusBinaryTransport {

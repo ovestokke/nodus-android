@@ -10,8 +10,10 @@ import org.qosp.notes.data.model.Reminder
 
 @Dao
 interface ReminderDao {
-    @Query("SELECT (SELECT COUNT(*) FROM reminders r JOIN notes n ON n.id=r.noteId LEFT JOIN reminder_alarm_state a ON a.id=r.id WHERE n.isDeleted=0 AND (a.id IS NULL OR a.noteId!=r.noteId OR a.date!=r.date OR a.name!=r.name OR a.fingerprint!=r.alarmFingerprint)) + (SELECT COUNT(*) FROM reminder_alarm_state a LEFT JOIN reminders r ON r.id=a.id LEFT JOIN notes n ON n.id=r.noteId WHERE r.id IS NULL OR n.id IS NULL OR n.isDeleted!=0)")
-    suspend fun alarmBacklog():Int
+    @Query("SELECT (SELECT COUNT(*) FROM reminders r JOIN notes n ON n.id=r.noteId LEFT JOIN reminder_alarm_state a ON a.id=r.id WHERE n.isDeleted=0 AND r.date>:now AND (a.id IS NULL OR a.noteId!=r.noteId OR a.date!=r.date OR a.name!=r.name OR a.fingerprint!=r.alarmFingerprint)) + (SELECT COUNT(*) FROM reminder_alarm_state a LEFT JOIN reminders r ON r.id=a.id LEFT JOIN notes n ON n.id=r.noteId WHERE r.id IS NULL OR n.id IS NULL OR n.isDeleted!=0 OR r.date<=:now)")
+    suspend fun alarmBacklog(now: Long): Int
+
+    suspend fun alarmBacklog(): Int = alarmBacklog(java.time.Instant.now().epochSecond)
 
     @Query("SELECT * FROM reminder_alarm_state")
     suspend fun alarmStates():List<org.qosp.notes.data.model.ReminderAlarmState>
