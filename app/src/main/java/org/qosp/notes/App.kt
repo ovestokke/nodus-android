@@ -154,17 +154,20 @@ class App : Application(), ImageLoaderFactory {
             androidx.work.OneTimeWorkRequestBuilder<org.qosp.notes.components.workers.ReminderReconcileWorker>().build())
 
         val periodicRequests = listOf(
-            "BIN_CLEAN" to PeriodicWorkRequestBuilder<BinCleaningWorker>(5, TimeUnit.HOURS)
-                .build(),
-            "SYNC" to PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.HOURS)
-                .setConstraints(
-                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-                )
-                .build(),
+            Triple("BIN_CLEAN", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<BinCleaningWorker>(5, TimeUnit.HOURS).build()),
+            Triple(
+                "SYNC",
+                ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+                    .setConstraints(
+                        Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                    )
+                    .build(),
+            ),
         )
 
-        periodicRequests.forEach { (name, request) ->
-            workManager.enqueueUniquePeriodicWork(name, ExistingPeriodicWorkPolicy.KEEP, request)
+        periodicRequests.forEach { (name, policy, request) ->
+            workManager.enqueueUniquePeriodicWork(name, policy, request)
         }
     }
 

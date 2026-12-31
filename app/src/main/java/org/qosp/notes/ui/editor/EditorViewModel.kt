@@ -295,8 +295,16 @@ class EditorViewModel(
             ?: newDraft.value?.takeIf { noteId == 0L }?.content
     }
 
+    internal fun hasActiveTitleWrite(noteId: Long): Boolean = synchronized(localWriteLock) {
+        latestWrites[inputNoteId(noteId) to LocalField.TITLE]?.result?.isActive == true
+    }
+
     internal fun hasActiveContentWrite(noteId: Long): Boolean = synchronized(localWriteLock) {
         latestWrites[inputNoteId(noteId) to LocalField.CONTENT]?.result?.isActive == true
+    }
+
+    internal fun hasActiveTaskWrite(noteId: Long): Boolean = synchronized(localWriteLock) {
+        latestWrites[inputNoteId(noteId) to LocalField.TASKS]?.result?.isActive == true
     }
 
     internal fun localTaskInput(noteId: Long): List<NoteTask>? = synchronized(localWriteLock) {

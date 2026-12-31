@@ -35,7 +35,12 @@ sealed class NodusMutationScope {
 }
 
 /** Explicit configuration-bound activation; selecting a provider alone never activates. */
-class NodusAppBridge internal constructor(private val db: AppDatabase, private val selected: suspend () -> Boolean = {true}, private val configuration: () -> NodusConfiguration?) {
+class NodusAppBridge internal constructor(
+    private val db: AppDatabase,
+    private val selected: suspend () -> Boolean = { true },
+    private val onCaptureRecorded: () -> Unit = {},
+    private val configuration: () -> NodusConfiguration?,
+) {
     // Shared with the controller's existing credential/provider lifecycle operations, not a command queue.
     internal val lifecycle = Mutex()
     @Volatile private var purgeScopeRevision = 0L
@@ -286,7 +291,8 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
         check(expectedStorage == null || expectedStorage == nodusStorage) { "nodus_storage_selection_changed" }
         val authorized = if (shared && nodusStorage) active() else null
         val enrollmentConfiguration = if (shared && nodusStorage) runCatching { configuration() }.getOrNull() else null
-        return db.withTransaction {
+        var recordedCapture = false
+        val value = db.withTransaction {
             val current = db.nodusDao.integration()
             if (authorized == null || current == null || current.activeConnectionId != authorized.activeConnectionId ||
                 current.installationDeviceId != authorized.installationDeviceId || current.credentialEpoch != authorized.credentialEpoch || current.origin != authorized.origin) {
@@ -532,9 +538,12 @@ class NodusAppBridge internal constructor(private val db: AppDatabase, private v
                 removedReminders=localJson.encodeToString((coalesce?.let { localJson.decodeFromString<List<Long>>(it.removedReminders) } ?: emptyList()) + removed))
             if (coalesce == null) db.nodusDao.addCapture(capture) else db.nodusDao.updateCapture(capture.copy(id=coalesce.id))
             db.nodusDao.putIntegration(current.copy(generation=generation))
+            recordedCapture = true
             readAfterMutation?.invoke()
             result
         }
+        if (recordedCapture) onCaptureRecorded()
+        return value
     }
 
     suspend fun retainedAttachmentPaths(): Set<String> = buildSet {

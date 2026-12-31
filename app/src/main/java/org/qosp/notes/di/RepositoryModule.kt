@@ -23,8 +23,15 @@ object RepositoryModule {
     val repoModule = module {
         includes(DatabaseModule.dbModule)
 
+        var onLocalCapture: () -> Unit = {}
         single { NodusConfigurationStore(androidContext()) }
-        single { NodusAppBridge(get(),selected={get<PreferenceRepository>().get<CloudService>().first()==CloudService.NODUS}) { get<NodusConfigurationStore>().configuration() } }
+        single {
+            NodusAppBridge(
+                db = get(),
+                selected = { get<PreferenceRepository>().get<CloudService>().first() == CloudService.NODUS },
+                onCaptureRecorded = { onLocalCapture() },
+            ) { get<NodusConfigurationStore>().configuration() }
+        }
         single { NodusByteStore(androidContext()) }
         single { NodusLocalAssets(get(), get()) }
         single { NodusAttachmentDrafts(androidContext()) }
@@ -57,6 +64,7 @@ object RepositoryModule {
                         }
                     }
                 })
+            onLocalCapture = { controller.onLocalChangeRecorded() }
             controller
         }
 

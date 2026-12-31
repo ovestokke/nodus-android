@@ -185,6 +185,10 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
     private var markdownExecutor: ExecutorService? = null
     private var pendingPreviewNote: Note? = null
     private var pendingPreviewToggle: Pair<Long, String>? = null
+    private var boundNoteId: Long = 0L
+    private var boundTitle: String? = null
+    private var boundContent: String? = null
+    private var boundTasks: List<NoteTask>? = null
     private var onBackPressHandled: Boolean = false
 
     @ColorInt
@@ -458,6 +462,10 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         isFirstLoad = true
         pendingPreviewNote = null
         pendingPreviewToggle = null
+        boundNoteId = 0L
+        boundTitle = null
+        boundContent = null
+        boundTasks = null
 
         if (model.isNotInitialized) {
             model.initialize(
@@ -616,6 +624,16 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
             }
         }
         return super.onOptionsItemSelected(item)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        nodusController.onEditorStarted()
+    }
+
+    override fun onStop() {
+        nodusController.onEditorStopped()
+        super.onStop()
     }
 
     override fun onPause() {
@@ -999,16 +1017,24 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     }
                 }
 
+                val initialTitle = model.localTitleInput(data.note.id) ?: data.note.title
+                val initialContent = model.localContentInput(data.note.id) ?: data.note.content
+                val initialTasks = model.localTaskInput(data.note.id) ?: data.note.taskList
+                boundNoteId = data.note.id
+                boundTitle = initialTitle
+                boundContent = initialContent
+                boundTasks = initialTasks
+
                 editTextTitle.withoutTextWatchers {
-                    setText(model.localTitleInput(data.note.id) ?: data.note.title)
+                    setText(initialTitle)
                 }
 
                 when {
-                    isList -> tasksAdapter.submitList(model.localTaskInput(data.note.id) ?: data.note.taskList)
+                    isList -> tasksAdapter.submitList(initialTasks)
                     else -> {
                         // Populate before focus/keyboard; a deferred initial bind could replace early typing.
                         editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
-                            setText(model.localContentInput(data.note.id) ?: data.note.content)
+                            setText(initialContent)
                         }
                         val (selStart, selEnd) = model.selectedRange
                         if (selStart in 0..editTextContent.length() && selEnd in 0..editTextContent.length()) {
@@ -1018,6 +1044,38 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                 }
 
                 nextTaskId = data.note.taskList.maxOfOrNull { it.id }?.plus(1) ?: 0L
+            } else if (!isConverted) {
+                if (boundNoteId == 0L && data.note.id > 0L) boundNoteId = data.note.id
+                if (data.note.id == boundNoteId) {
+                    // Reflect synced remote updates in Edit mode when the user has not typed over them locally.
+                    val visibleTitle = editTextTitle.text?.toString().orEmpty()
+                    if (visibleTitle == data.note.title) {
+                        boundTitle = data.note.title
+                    } else if (data.note.title != boundTitle && !model.hasActiveTitleWrite(data.note.id) && visibleTitle == boundTitle) {
+                        val sel = editTextTitle.selectionStart.coerceIn(0, data.note.title.length)
+                        editTextTitle.withoutTextWatchers {
+                            setText(data.note.title)
+                            setSelection(sel)
+                        }
+                        boundTitle = data.note.title
+                    }
+                    if (!isList) {
+                        val visibleContent = editTextContent.text?.toString().orEmpty()
+                        if (visibleContent == data.note.content) {
+                            boundContent = data.note.content
+                        } else if (data.note.content != boundContent && !model.hasActiveContentWrite(data.note.id) && visibleContent == boundContent) {
+                            val sel = editTextContent.selectionStart.coerceIn(0, data.note.content.length)
+                            editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
+                                setText(data.note.content)
+                                setSelection(sel)
+                            }
+                            boundContent = data.note.content
+                        }
+                    } else if (data.note.taskList != boundTasks && !model.hasActiveTaskWrite(data.note.id) && tasksAdapter.tasks == boundTasks) {
+                        tasksAdapter.submitList(data.note.taskList)
+                        boundTasks = data.note.taskList
+                    }
+                }
             }
 
             // We only want to update the task list when the user converts the note from text to list
@@ -1027,11 +1085,16 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
                     tasksAdapter.setFontSize(data.editorFontSize.toFloat())
                 }
 
+                val convertedTasks = model.localTaskInput(data.note.id) ?: data.note.taskList
+                val convertedContent = model.localContentInput(data.note.id) ?: data.note.content
+                boundNoteId = data.note.id
+                boundContent = convertedContent
+                boundTasks = convertedTasks
                 tasksAdapter.tasks.clear()
                 tasksAdapter.notifyDataSetChanged()
-                tasksAdapter.submitList(model.localTaskInput(data.note.id) ?: data.note.taskList)
+                tasksAdapter.submitList(convertedTasks)
                 editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
-                    setText(model.localContentInput(data.note.id) ?: data.note.content)
+                    setText(convertedContent)
                 }
             }
             recyclerTasks.isVisible = isList
@@ -1296,6 +1359,7 @@ class EditorFragment : BaseFragment(R.layout.fragment_editor) {
         binding.editTextContent.withOnlyTextWatcher<MarkwonEditorTextWatcher> {
             setText(persisted)
         }
+        boundContent = persisted
         model.setNoteContent(persisted)
         applyPreviewMarkdown(note, persisted)
     }

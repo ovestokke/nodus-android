@@ -807,6 +807,26 @@ class NodusControllerTest {
         assertEquals(1,server.tags.size)
         assertEquals(1,server.books.size)
     }
+
+    @Test fun autoSyncDefersWhileEditorIsOpenAndFiresImmediatelyOnClose():Unit=runBlocking {
+        scheduled=0
+        controller.onEditorStarted()
+        controller.onLocalChangeRecorded()
+        controller.onLocalChangeRecorded()
+        assertEquals(0,scheduled)
+
+        controller.onEditorStopped()
+        assertEquals(1,scheduled)
+
+        // Closing again without new edits does not schedule redundant syncs.
+        controller.onEditorStarted()
+        controller.onEditorStopped()
+        assertEquals(1,scheduled)
+
+        // Changes outside the editor trigger background sync immediately.
+        controller.onLocalChangeRecorded()
+        assertEquals(2,scheduled)
+    }
 }
 
 private class RoundTripServer:NodusEngineTransport,NodusBinaryTransport {

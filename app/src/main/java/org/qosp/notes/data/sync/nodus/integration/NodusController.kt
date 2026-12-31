@@ -46,6 +46,22 @@ class NodusController internal constructor(private val db:AppDatabase,private va
 ) {
     private val dao get()=db.nodusDao
     private val lifecycle get()=bridge.lifecycle
+    private val openEditors = java.util.concurrent.atomic.AtomicInteger(0)
+    private val deferredSyncPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun onEditorStarted() { openEditors.incrementAndGet() }
+
+    fun onEditorStopped() {
+        val remaining = openEditors.updateAndGet { if (it > 0) it - 1 else 0 }
+        if (remaining == 0 && deferredSyncPending.getAndSet(false)) {
+            scheduleResolution()
+        }
+    }
+
+    fun onLocalChangeRecorded() {
+        if (openEditors.get() > 0) deferredSyncPending.set(true)
+        else scheduleResolution()
+    }
     private suspend fun <T> lifecycleChange(block:suspend () -> T):T = lifecycle.withLock {
         bridge.invalidatePurgeScope()
         block()
